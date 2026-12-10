@@ -50,6 +50,19 @@
     return text;
   }
 
+  function renderDiffHtml(diffText) {
+    const lines = String(diffText || "").split("\n");
+    return `<pre class="ai-diff-box">${lines
+      .map((ln) => {
+        const esc = escapeHtml(ln);
+        if (ln.startsWith("+") && !ln.startsWith("+++")) return `<span class="ai-diff-add">${esc}</span>`;
+        if (ln.startsWith("-") && !ln.startsWith("---")) return `<span class="ai-diff-del">${esc}</span>`;
+        if (ln.startsWith("@@")) return `<span class="ai-diff-hunk">${esc}</span>`;
+        return `<span class="ai-diff-ctx">${esc}</span>`;
+      })
+      .join("\n")}</pre>`;
+  }
+
   const aiState = {
     open: false,
     busy: false,
@@ -400,29 +413,29 @@
           <div class="ai-setup-hero">
             <div class="ai-empty-icon">✦</div>
             <div class="ai-setup-title">启用内置 AI 助手</div>
-            <div class="ai-setup-sub">接入你的大模型 API 或本地 Ollama，即可在网盘内直接完成跨设备文件检索、代码与文档解读，以及安全确认后的文件整理。</div>
+            <div class="ai-setup-sub">接入你的大模型 API 或本地 Ollama，即可在网盘内完成跨设备代码检索与局部修改、运行测试、大文件分析与批量整理。</div>
           </div>
 
           <div class="ai-setup-features">
             <div class="ai-setup-feat">
               <span class="ai-setup-feat-dot is-blue"></span>
               <div>
-                <strong>全网文件与节点洞察</strong>
-                <span>自动读取在线节点、磁盘容量、目录结构与文本/代码内容</span>
+                <strong>完整编程闭环（Coding Agent）</strong>
+                <span>Grep 代码搜索、分段读大文件、Git Diff 审查、红绿 Diff 局部改代码与命令执行</span>
               </div>
             </div>
             <div class="ai-setup-feat">
               <span class="ai-setup-feat-dot is-green"></span>
               <div>
-                <strong>安全可控的操作确认</strong>
-                <span>创建、写入、重命名、清缓存与节点启停均需你手动点击确认</span>
+                <strong>跨设备进阶文件管家</strong>
+                <span>空间体积分析、批量归类重命名、跨节点复制传输与 ZIP 打包解压</span>
               </div>
             </div>
             <div class="ai-setup-feat">
               <span class="ai-setup-feat-dot is-purple"></span>
               <div>
-                <strong>隐私仅存本机</strong>
-                <span>API Key 仅保存在本机配置文件，不上传云端或仓库</span>
+                <strong>安全确认 · 隐私仅存本机</strong>
+                <span>写文件、改代码、跑命令均需你点击确认；API Key 仅保存在本机</span>
               </div>
             </div>
           </div>
@@ -455,9 +468,10 @@
           <div class="ai-empty-title">有什么我可以帮你的？</div>
           <div class="ai-empty-sub">已连接 <strong>${escapeHtml(aiState.config.model || "AI 模型")}</strong>，支持自动读取当前浏览的设备、目录与打开的文件。</div>
           <div class="ai-quick-prompts">
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="查看所有节点的在线状态和剩余磁盘空间">查看所有节点的在线状态和剩余空间</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="分析当前目录下的文件结构并简要说明">分析当前目录下的文件结构</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="总结一下我当前打开的文件的核心内容">总结当前打开的文件内容</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="查看当前项目的 Git 修改状态并帮我 review 一下改动">审查当前项目的 Git 改动</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="分析当前目录的磁盘空间占用，找出体积最大的文件夹和大文件">分析当前目录体积与大文件</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="查看所有节点的在线状态和剩余磁盘空间">查看全网节点状态与剩余空间</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="总结一下我当前打开的文件的核心内容并指出可优化点">解读当前打开的代码/文件</button>
           </div>
         </div>
       `;
@@ -495,15 +509,39 @@
                  ${msg.pending_actions
                    .map((act, actIdx) => {
                      const status = act._status || "pending";
+                     const previewHtml = [
+                       act.preview_diff ? renderDiffHtml(act.preview_diff) : "",
+                       act.preview_cmd
+                         ? `<pre class="ai-cmd-preview"><code>$ ${escapeHtml(act.preview_cmd)}</code></pre>`
+                         : "",
+                       act.preview_list && act.preview_list.length
+                         ? `<div class="ai-batch-preview">${act.preview_list.map((ln) => `<div>${escapeHtml(ln)}</div>`).join("")}</div>`
+                         : "",
+                     ].join("");
+
+                     const outputHtml =
+                       act._output
+                         ? `<details class="ai-exec-output" ${act._status === "error" ? "open" : ""}>
+                              <summary>查看执行输出</summary>
+                              <pre><code>${escapeHtml(act._output)}</code></pre>
+                            </details>`
+                         : "";
+
                      const statusHtml =
                        status === "done"
-                         ? `<span class="badge badge-ok">已执行 · ${escapeHtml(act._result || "完成")}</span>`
+                         ? `<div class="ai-action-done-row">
+                              <span class="badge badge-ok">已执行 · ${escapeHtml(act._result || "完成")}</span>
+                              ${!act._continued ? `<button class="btn btn-secondary btn-sm" type="button" data-ai-continue="${msgIdx}:${actIdx}">发给 AI 继续</button>` : ""}
+                            </div>`
                          : status === "cancelled"
                          ? `<span class="badge badge-off">已取消</span>`
                          : status === "running"
                          ? `<span class="badge badge-info">执行中…</span>`
                          : status === "error"
-                         ? `<span class="badge badge-warn">失败：${escapeHtml(act._result || "")}</span>`
+                         ? `<div class="ai-action-done-row">
+                              <span class="badge badge-warn">失败：${escapeHtml(act._result || "")}</span>
+                              ${!act._continued ? `<button class="btn btn-primary btn-sm" type="button" data-ai-continue="${msgIdx}:${actIdx}">发给 AI 排查</button>` : ""}
+                            </div>`
                          : `<div class="ai-action-btns">
                               <button class="btn ${act.risk === "danger" ? "btn-danger" : "btn-primary"} btn-sm" type="button" data-ai-exec="${msgIdx}:${actIdx}">确认执行</button>
                               <button class="btn btn-secondary btn-sm" type="button" data-ai-cancel="${msgIdx}:${actIdx}">取消</button>
@@ -515,6 +553,8 @@
                            ${act.risk === "danger" ? `<span class="badge badge-warn">高危确认</span>` : `<span class="badge badge-info">需确认</span>`}
                          </div>
                          <div class="ai-action-summary">${escapeHtml(act.summary || "")}</div>
+                         ${previewHtml}
+                         ${outputHtml}
                          <div class="ai-action-foot">${statusHtml}</div>
                        </div>`;
                    })
@@ -556,6 +596,18 @@
         }
       });
     });
+    list.querySelectorAll("[data-ai-continue]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [mIdx, aIdx] = (btn.getAttribute("data-ai-continue") || "").split(":").map(Number);
+        const act = aiState.messages[mIdx]?.pending_actions?.[aIdx];
+        if (!act || aiState.busy) return;
+        act._continued = true;
+        const summary = `我已执行操作「${act.title || act.name}」，结果：${act._status === "done" ? "成功" : "失败"}（${act._result || ""}）` +
+          (act._output ? `\n\n输出如下：\n\`\`\`\n${act._output.slice(0, 4000)}\n\`\`\`` : "") +
+          "\n请根据上述结果继续。";
+        sendMessage(summary);
+      });
+    });
   }
 
   async function executePendingAction(msgIdx, actIdx) {
@@ -571,8 +623,14 @@
       });
       const out = await res.json();
       if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
-      act._status = "done";
-      act._result = out.message || "执行成功";
+      const detail = out.detail || {};
+      const outParts = [];
+      if (detail.stdout) outParts.push(detail.stdout);
+      if (detail.stderr) outParts.push(`[stderr]\n${detail.stderr}`);
+      if (detail.errors && detail.errors.length) outParts.push(detail.errors.join("\n"));
+      act._output = outParts.join("\n").trim();
+      act._status = out.ok === false ? "error" : "done";
+      act._result = out.message || (act._status === "done" ? "执行成功" : "执行失败");
       showToast(act._result);
       window.TailscaleDiskApp?.refreshAfterAiAction?.(act.name);
     } catch (err) {

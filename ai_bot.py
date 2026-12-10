@@ -9,7 +9,10 @@ Supports:
 
 from __future__ import annotations
 
+import difflib
 import json
+import os
+import posixpath
 import time
 import uuid
 from typing import Any
@@ -60,15 +63,24 @@ READ_TOOL_NAMES = frozenset(
         "list_devices",
         "list_directory",
         "search_files",
+        "grep_code",
         "read_file_content",
+        "git_status",
+        "git_diff",
+        "analyze_storage",
         "get_cache_stats",
     }
 )
 
 WRITE_TOOL_NAMES = frozenset(
     {
-        "create_folder",
+        "edit_file",
         "write_text_file",
+        "run_shell",
+        "batch_organize",
+        "copy_path",
+        "zip_archive",
+        "create_folder",
         "rename_or_move",
         "delete_path",
         "clear_cache",
@@ -112,16 +124,71 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "grep_code",
+        "description": "在指定磁盘目录中按文本或正则表达式搜索代码/日志内容，返回匹配的文件路径、行号和代码行。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "query": {"type": "string", "description": "要搜索的文本或正则表达式"},
+                "path": {"type": "string", "description": "限定搜索的子目录或单文件相对路径，留空搜全盘"},
+                "is_regex": {"type": "boolean", "description": "是否按正则匹配，默认 false"},
+                "case_sensitive": {"type": "boolean", "description": "是否区分大小写，默认 false"},
+            },
+            "required": ["root_id", "query"],
+        },
+    },
+    {
         "name": "read_file_content",
-        "description": "读取指定磁盘 root_id 下某个文本/代码/日志/Markdown 文件的内容（自动限制长度）。",
+        "description": "读取指定磁盘 root_id 下文本/代码/日志文件内容，支持按 start_line / end_line 分段读取大文件并返回行号。",
         "parameters": {
             "type": "object",
             "properties": {
                 "root_id": {"type": "string", "description": "磁盘 root_id"},
                 "path": {"type": "string", "description": "文件相对路径"},
+                "start_line": {"type": "integer", "description": "起始行号（从 1 开始），默认 1"},
+                "end_line": {"type": "integer", "description": "结束行号（含），0 表示读到末尾或字符上限"},
                 "max_chars": {"type": "integer", "description": "最大读取字符数，默认 12000，上限 30000"},
             },
             "required": ["root_id", "path"],
+        },
+    },
+    {
+        "name": "git_status",
+        "description": "查看指定磁盘目录所在 Git 仓库的当前分支、未提交修改、暂存区和未跟踪文件。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "path": {"type": "string", "description": "仓库目录相对路径"},
+            },
+            "required": ["root_id"],
+        },
+    },
+    {
+        "name": "git_diff",
+        "description": "查看指定 Git 仓库的代码改动 Diff（可指定单文件）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "path": {"type": "string", "description": "仓库目录相对路径"},
+                "file_path": {"type": "string", "description": "可选，只查看某个文件的 diff"},
+            },
+            "required": ["root_id"],
+        },
+    },
+    {
+        "name": "analyze_storage",
+        "description": "分析指定目录下各子目录/文件的体积排行，并找出大文件列表。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "path": {"type": "string", "description": "要分析的目录相对路径，留空分析根目录"},
+                "min_mb": {"type": "number", "description": "大文件阈值（MB），默认 10"},
+            },
+            "required": ["root_id"],
         },
     },
     {
@@ -131,6 +198,91 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {},
             "required": [],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": "精确局部修改已有代码/文本文件（按 old_text 替换为 new_text，改已有文件时优先使用此工具而非整文件覆盖；将展示红绿 Diff 向用户请求确认）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "path": {"type": "string", "description": "文件相对路径"},
+                "old_text": {"type": "string", "description": "文件中现有的精确原代码片段（包含足够上下文确保唯一匹配）"},
+                "new_text": {"type": "string", "description": "替换后的新代码片段"},
+                "replace_all": {"type": "boolean", "description": "是否替换全部出现处，默认 false"},
+            },
+            "required": ["root_id", "path", "old_text", "new_text"],
+        },
+    },
+    {
+        "name": "run_shell",
+        "description": "在指定磁盘目录执行终端命令（如跑测试 pytest/npm test、构建、语法检查或脚本；高危操作，将向用户请求确认后执行并返回 stdout/stderr）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "path": {"type": "string", "description": "执行命令的工作目录相对路径"},
+                "command": {"type": "string", "description": "要执行的单条 shell 命令"},
+                "timeout": {"type": "integer", "description": "超时秒数（3~60），默认 30"},
+            },
+            "required": ["root_id", "command"],
+        },
+    },
+    {
+        "name": "batch_organize",
+        "description": "一次批量整理多个文件或目录（支持新建目录 mkdir、移动 move、重命名 rename，合并在单张确认卡中由用户一键确认执行）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "ops": {
+                    "type": "array",
+                    "description": "操作列表，每项为 {type:'mkdir'|'move'|'rename', path, name?, target_dir?, new_name?}",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "type": {"type": "string", "enum": ["mkdir", "move", "rename"]},
+                            "path": {"type": "string"},
+                            "name": {"type": "string"},
+                            "target_dir": {"type": "string"},
+                            "new_name": {"type": "string"},
+                        },
+                        "required": ["type"],
+                    },
+                },
+            },
+            "required": ["root_id", "ops"],
+        },
+    },
+    {
+        "name": "copy_path",
+        "description": "复制文件或目录（支持同盘复制，或填写不同的 dst_root_id 实现跨 Tailscale 设备复制文件；将向用户请求确认后执行）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "src_root_id": {"type": "string", "description": "源磁盘 root_id"},
+                "src_path": {"type": "string", "description": "源文件/目录相对路径"},
+                "dst_root_id": {"type": "string", "description": "目标磁盘 root_id（留空表示同盘复制）"},
+                "dst_path": {"type": "string", "description": "目标目录或文件相对路径"},
+            },
+            "required": ["src_root_id", "src_path", "dst_path"],
+        },
+    },
+    {
+        "name": "zip_archive",
+        "description": "压缩打包为 .zip 或解压 .zip 压缩包（将向用户请求确认后执行）。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "action": {"type": "string", "enum": ["compress", "extract"], "description": "compress 打包或 extract 解压"},
+                "paths": {"type": "array", "items": {"type": "string"}, "description": "compress 时要打包的相对路径列表"},
+                "dest_zip": {"type": "string", "description": "compress 时输出的 .zip 相对路径"},
+                "zip_path": {"type": "string", "description": "extract 时要解压的 .zip 相对路径"},
+                "dest_dir": {"type": "string", "description": "extract 时解压目标目录相对路径"},
+            },
+            "required": ["root_id", "action"],
         },
     },
     {
@@ -435,9 +587,30 @@ def _execute_read_tool(name: str, args: dict[str, Any], port: int) -> dict[str, 
         ]
         return {"root_id": root_id, "query": q, "total": len(items), "items": compact}
 
+    if name == "grep_code":
+        root_id = str(args.get("root_id") or "").strip()
+        q = str(args.get("query") or "").strip()
+        if not root_id or not q:
+            return {"error": "缺少参数 root_id 或 query"}
+        return _local_api_json(
+            port,
+            "GET",
+            "/api/grep",
+            query={
+                "root": root_id,
+                "path": str(args.get("path") or "").strip(),
+                "q": q,
+                "regex": "1" if args.get("is_regex") else "0",
+                "case": "1" if args.get("case_sensitive") else "0",
+            },
+            timeout=25.0,
+        )
+
     if name == "read_file_content":
         root_id = str(args.get("root_id") or "").strip()
         rel_path = str(args.get("path") or "").strip()
+        start_line = max(1, int(args.get("start_line") or 1))
+        end_line = max(0, int(args.get("end_line") or 0))
         max_chars = min(30000, max(500, int(args.get("max_chars") or 12000)))
         if not root_id or not rel_path:
             return {"error": "缺少参数 root_id 或 path"}
@@ -459,15 +632,69 @@ def _execute_read_tool(name: str, args: dict[str, Any], port: int) -> dict[str, 
             return {
                 "error": f"该文件为二进制文件（{ctype or 'binary'}，大小 {len(raw)} 字节），不支持直接作为纯文本读取。"
             }
-        text = raw[: max_chars * 4].decode("utf-8", errors="replace")
-        truncated = len(text) > max_chars or len(raw) > max_chars * 4
+        full_text = raw.decode("utf-8", errors="replace")
+        all_lines = full_text.splitlines()
+        total_lines = len(all_lines)
+        slice_end = total_lines if end_line <= 0 else min(total_lines, end_line)
+        selected = all_lines[start_line - 1 : slice_end]
+        numbered = "\n".join(f"{idx}: {ln}" for idx, ln in enumerate(selected, start_line))
+        truncated = len(numbered) > max_chars or slice_end < total_lines
         return {
             "root_id": root_id,
             "path": rel_path,
             "size_bytes": len(raw),
+            "total_lines": total_lines,
+            "start_line": start_line,
+            "end_line": slice_end,
             "truncated": truncated,
-            "content": text[:max_chars],
+            "content": numbered[:max_chars],
         }
+
+    if name == "git_status":
+        root_id = str(args.get("root_id") or "").strip()
+        if not root_id:
+            return {"error": "缺少参数 root_id"}
+        return _local_api_json(
+            port,
+            "GET",
+            "/api/git/status",
+            query={"root": root_id, "project": str(args.get("path") or "").strip()},
+        )
+
+    if name == "git_diff":
+        root_id = str(args.get("root_id") or "").strip()
+        if not root_id:
+            return {"error": "缺少参数 root_id"}
+        out = _local_api_json(
+            port,
+            "GET",
+            "/api/git/diff",
+            query={
+                "root": root_id,
+                "project": str(args.get("path") or "").strip(),
+                "path": str(args.get("file_path") or "").strip(),
+                "staged": "0",
+            },
+        )
+        if isinstance(out.get("diff"), str) and len(out["diff"]) > 12000:
+            out["diff"] = out["diff"][:12000] + "\n... (diff truncated)"
+        return out
+
+    if name == "analyze_storage":
+        root_id = str(args.get("root_id") or "").strip()
+        if not root_id:
+            return {"error": "缺少参数 root_id"}
+        return _local_api_json(
+            port,
+            "GET",
+            "/api/analyze",
+            query={
+                "root": root_id,
+                "path": str(args.get("path") or "").strip(),
+                "min_mb": str(args.get("min_mb") if args.get("min_mb") is not None else 10),
+            },
+            timeout=30.0,
+        )
 
     if name == "get_cache_stats":
         return _local_api_json(port, "GET", "/api/cache/stats")
@@ -475,46 +702,233 @@ def _execute_read_tool(name: str, args: dict[str, Any], port: int) -> dict[str, 
     return {"error": f"未知只读工具：{name}"}
 
 
-def _describe_pending_action(name: str, args: dict[str, Any]) -> tuple[str, str, str]:
-    """Return (title, summary, risk_level) for a human-confirmable action."""
+def _describe_pending_action(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Return structured metadata + preview for a human-confirmable action."""
+    if name == "edit_file":
+        old_s = str(args.get("old_text") or "")
+        new_s = str(args.get("new_text") or "")
+        diff_lines = list(
+            difflib.unified_diff(
+                old_s.splitlines(),
+                new_s.splitlines(),
+                fromfile=f"a/{args.get('path') or ''}",
+                tofile=f"b/{args.get('path') or ''}",
+                lineterm="",
+                n=2,
+            )
+        )
+        return {
+            "title": "局部修改代码/文件",
+            "summary": f"修改 {args.get('root_id')} : {args.get('path')}",
+            "risk": "normal",
+            "preview_diff": "\n".join(diff_lines[:80]),
+        }
+    if name == "run_shell":
+        cwd_disp = f"{args.get('root_id')}:{args.get('path') or '/'}"
+        return {
+            "title": "执行终端命令",
+            "summary": f"在目录 {cwd_disp} 中运行命令",
+            "risk": "danger",
+            "preview_cmd": str(args.get("command") or ""),
+        }
+    if name == "batch_organize":
+        ops = args.get("ops") if isinstance(args.get("ops"), list) else []
+        lines = []
+        for op in ops[:30]:
+            t = op.get("type")
+            if t == "mkdir":
+                lines.append(f"+ 新建目录 {op.get('path') or '/'}/{op.get('name')}")
+            elif t == "move":
+                lines.append(f"→ 移动 {op.get('path')} 到 {op.get('target_dir') or '/'}")
+            elif t == "rename":
+                lines.append(f"✎ 重命名 {op.get('path')} 为 {op.get('new_name')}")
+        if len(ops) > 30:
+            lines.append(f"… 共 {len(ops)} 项操作")
+        return {
+            "title": f"批量整理文件（{len(ops)} 项）",
+            "summary": f"在 {args.get('root_id')} 上执行以下批量整理：",
+            "risk": "normal",
+            "preview_list": lines,
+        }
+    if name == "copy_path":
+        src_r = str(args.get("src_root_id") or "")
+        dst_r = str(args.get("dst_root_id") or src_r)
+        cross = "跨设备复制" if dst_r != src_r else "复制文件/目录"
+        return {
+            "title": cross,
+            "summary": f"{src_r}:{args.get('src_path')} → {dst_r}:{args.get('dst_path')}",
+            "risk": "normal",
+        }
+    if name == "zip_archive":
+        act = str(args.get("action") or "")
+        if act == "compress":
+            paths = args.get("paths") or []
+            return {
+                "title": "压缩打包 (.zip)",
+                "summary": f"将 {len(paths)} 项打包为 {args.get('root_id')}:{args.get('dest_zip')}",
+                "risk": "normal",
+                "preview_list": [str(p) for p in paths[:20]],
+            }
+        return {
+            "title": "解压压缩包 (.zip)",
+            "summary": f"解压 {args.get('root_id')}:{args.get('zip_path')} 到 {args.get('dest_dir') or '当前目录'}",
+            "risk": "normal",
+        }
     if name == "create_folder":
         parent = str(args.get("path") or "").strip() or "/"
         folder = str(args.get("name") or "").strip()
-        return ("新建文件夹", f"在 {args.get('root_id')} 的 {parent} 下创建文件夹「{folder}」", "normal")
+        return {"title": "新建文件夹", "summary": f"在 {args.get('root_id')} 的 {parent} 下创建文件夹「{folder}」", "risk": "normal"}
     if name == "write_text_file":
         content = str(args.get("content") or "")
-        return (
-            "写入文本文件",
-            f"写入 {args.get('root_id')} : {args.get('path')}（共 {len(content)} 字符）",
-            "normal",
-        )
+        return {"title": "写入文本文件", "summary": f"写入 {args.get('root_id')} : {args.get('path')}（共 {len(content)} 字符）", "risk": "normal"}
     if name == "rename_or_move":
         if args.get("new_name"):
-            return (
-                "重命名文件/目录",
-                f"将 {args.get('root_id')} : {args.get('path')} 重命名为「{args.get('new_name')}」",
-                "normal",
-            )
-        return (
-            "移动文件/目录",
-            f"将 {args.get('root_id')} : {args.get('path')} 移动到「{args.get('target_dir') or '/'}」",
-            "normal",
-        )
+            return {"title": "重命名文件/目录", "summary": f"将 {args.get('root_id')} : {args.get('path')} 重命名为「{args.get('new_name')}」", "risk": "normal"}
+        return {"title": "移动文件/目录", "summary": f"将 {args.get('root_id')} : {args.get('path')} 移动到「{args.get('target_dir') or '/'}」", "risk": "normal"}
     if name == "delete_path":
-        return ("删除文件/目录", f"永久删除 {args.get('root_id')} : {args.get('path')}", "danger")
+        return {"title": "删除文件/目录", "summary": f"永久删除 {args.get('root_id')} : {args.get('path')}", "risk": "danger"}
     if name == "clear_cache":
-        return ("清理本机缓存", "清空本机视频转码、缩略图与文档预览缓存", "normal")
+        return {"title": "清理本机缓存", "summary": "清空本机视频转码、缩略图与文档预览缓存", "risk": "normal"}
     if name == "control_node_service":
         act = "停止" if args.get("action") == "stop" else "启动"
         target = args.get("name") or args.get("tailscale_ip")
         risk = "danger" if args.get("action") == "stop" else "normal"
-        return (f"{act}节点服务", f"{act}「{target}」({args.get('tailscale_ip')}) 的网盘后台服务", risk)
-    return (name, json.dumps(args, ensure_ascii=False), "normal")
+        return {"title": f"{act}节点服务", "summary": f"{act}「{target}」({args.get('tailscale_ip')}) 的网盘后台服务", "risk": risk}
+    return {"title": name, "summary": json.dumps(args, ensure_ascii=False), "risk": "normal"}
+
+
+def _cross_root_copy_file(port: int, src_root: str, src_path: str, dst_root: str, dst_path: str) -> dict[str, Any]:
+    status, raw, _ctype = _local_api_request(
+        port,
+        "GET",
+        "/api/download",
+        query={"root": src_root, "path": src_path},
+        timeout=120.0,
+    )
+    if status >= 400:
+        raise RuntimeError(f"读取源文件失败（HTTP {status}）")
+    dst_clean = dst_path.strip("/")
+    src_name = posixpath.basename(src_path.strip("/")) or "file"
+    if not dst_clean or dst_path.endswith("/"):
+        dst_dir = dst_clean
+        filename = src_name
+    elif "." in posixpath.basename(dst_clean):
+        dst_dir = posixpath.dirname(dst_clean)
+        filename = posixpath.basename(dst_clean)
+    else:
+        dst_dir = dst_clean
+        filename = src_name
+
+    boundary = f"----TailscaleDiskAI{uuid.uuid4().hex}"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: application/octet-stream\r\n\r\n"
+    ).encode("utf-8") + raw + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+    qs = urlencode({"root": dst_root, "path": dst_dir})
+    url = f"http://127.0.0.1:{port}/api/upload?{qs}"
+    req = Request(
+        url,
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Content-Length": str(len(body))},
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=120.0) as resp:
+            parsed = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except HTTPError as exc:
+        err_raw = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"上传到目标节点失败（HTTP {exc.code}）：{err_raw[:200]}") from exc
+    return {
+        "ok": True,
+        "message": f"已跨设备复制 {src_root}:{src_path} → {dst_root}:{dst_dir + '/' if dst_dir else ''}{filename}（{len(raw)} 字节）",
+        "detail": parsed,
+    }
 
 
 def execute_confirmed_action(name: str, args: dict[str, Any], port: int) -> dict[str, Any]:
     if name not in WRITE_TOOL_NAMES:
         raise ValueError(f"不允许执行该操作：{name}")
+    if name == "edit_file":
+        res = _local_api_json(
+            port,
+            "POST",
+            "/api/edit",
+            json_body={
+                "root": str(args.get("root_id") or ""),
+                "path": str(args.get("path") or ""),
+                "old_text": str(args.get("old_text") or ""),
+                "new_text": str(args.get("new_text") or ""),
+                "replace_all": bool(args.get("replace_all", False)),
+            },
+        )
+        return {"ok": True, "message": res.get("message") or f"已更新 {args.get('path')}", "detail": res}
+
+    if name == "run_shell":
+        res = _local_api_json(
+            port,
+            "POST",
+            "/api/shell",
+            json_body={
+                "root": str(args.get("root_id") or ""),
+                "path": str(args.get("path") or ""),
+                "command": str(args.get("command") or ""),
+                "timeout": int(args.get("timeout") or 30),
+            },
+            timeout=65.0,
+        )
+        return {
+            "ok": bool(res.get("ok")),
+            "message": res.get("message") or f"退出码 {res.get('returncode')}",
+            "detail": res,
+        }
+
+    if name == "batch_organize":
+        res = _local_api_json(
+            port,
+            "POST",
+            "/api/batch",
+            json_body={
+                "root": str(args.get("root_id") or ""),
+                "ops": args.get("ops") if isinstance(args.get("ops"), list) else [],
+            },
+            timeout=60.0,
+        )
+        return {"ok": bool(res.get("ok")), "message": res.get("message") or "批量操作已完成", "detail": res}
+
+    if name == "copy_path":
+        src_r = str(args.get("src_root_id") or "")
+        src_p = str(args.get("src_path") or "")
+        dst_r = str(args.get("dst_root_id") or "").strip() or src_r
+        dst_p = str(args.get("dst_path") or "")
+        if dst_r == src_r:
+            res = _local_api_json(
+                port,
+                "POST",
+                "/api/copy",
+                json_body={"root": src_r, "path": src_p, "dest_path": dst_p},
+                timeout=60.0,
+            )
+            return {"ok": True, "message": res.get("message") or f"已复制 {src_p} → {dst_p}", "detail": res}
+        return _cross_root_copy_file(port, src_r, src_p, dst_r, dst_p)
+
+    if name == "zip_archive":
+        res = _local_api_json(
+            port,
+            "POST",
+            "/api/zip",
+            json_body={
+                "root": str(args.get("root_id") or ""),
+                "action": str(args.get("action") or ""),
+                "paths": args.get("paths") or [],
+                "dest_zip": str(args.get("dest_zip") or ""),
+                "zip_path": str(args.get("zip_path") or ""),
+                "dest_dir": str(args.get("dest_dir") or ""),
+            },
+            timeout=90.0,
+        )
+        return {"ok": True, "message": res.get("message") or "压缩/解压已完成", "detail": res}
     if name == "create_folder":
         res = _local_api_json(
             port,
@@ -751,16 +1165,20 @@ def _call_gemini_native(
 
 def _build_system_prompt(cfg: dict[str, Any], ui_context: dict[str, Any] | None) -> str:
     lines = [
-        "你是 Tailscale Disk 内置的私人网盘与跨设备代码工作区 AI 助手。请默认使用简洁、清晰的中文回答。",
-        "你可以调用只读工具查询 Tailscale 节点状态、浏览目录、搜索文件、读取代码/文档和查看缓存。",
+        "你是 Tailscale Disk 内置的高级编程与私人网盘 AI 助手（Coding & File Agent）。请默认使用简洁、清晰的中文回答。",
+        "【只读调研能力（自动执行）】你可以直接调用 list_devices、list_directory、search_files、grep_code（按代码内容/正则搜索）、read_file_content（支持 start_line/end_line 分段读大文件并返回行号）、git_status、git_diff、analyze_storage（目录体积与大文件分析）和 get_cache_stats。",
     ]
     if cfg.get("allow_write_actions"):
         lines.append(
-            "当用户明确要求创建文件夹、写入文件、重命名/移动、删除文件、清理缓存或启停节点服务时，"
-            "请调用对应的操作工具；系统会自动向用户弹出确认卡片，切勿假装已经执行完成。"
+            "【编程与进阶文件操作（确认后执行）】\n"
+            "- 修改已有代码/文本文件时，优先使用 edit_file（精确局部替换，前端会展示红绿 Diff），仅在新建文件时使用 write_text_file；\n"
+            "- 需要运行测试、构建、语法检查或脚本时，使用 run_shell（用户确认后会自动把输出回传给你继续排查）；\n"
+            "- 需要批量归类/移动/重命名多个文件时，合并调用一次 batch_organize；\n"
+            "- 支持同盘/跨设备复制（copy_path）、压缩/解压（zip_archive）、新建文件夹、删除、清缓存与启停节点服务。\n"
+            "所有写/控制类工具都会先弹出确认卡片给用户审批，切勿假装已经执行完成。"
         )
     else:
-        lines.append("当前处于只读模式，禁止调用任何修改文件或控制节点的工具。")
+        lines.append("当前处于只读模式，禁止调用任何修改文件、执行命令或控制节点的工具。")
 
     if cfg.get("system_prompt"):
         lines.append(f"用户附加偏好：{cfg['system_prompt']}")
@@ -839,7 +1257,7 @@ def run_ai_chat(
     tool_trace: list[dict[str, Any]] = []
     pending_actions: list[dict[str, Any]] = []
 
-    for _step in range(5):
+    for _step in range(10):
         if cfg["provider"] == "gemini":
             res = _call_gemini_native(cfg, system_text, messages, allowed_tools)
         else:
@@ -905,14 +1323,17 @@ def run_ai_chat(
             for tc in write_calls:
                 if not cfg["allow_write_actions"]:
                     continue
-                title, summary, risk = _describe_pending_action(tc["name"], tc["arguments"])
+                meta = _describe_pending_action(tc["name"], tc["arguments"])
                 pending_actions.append(
                     {
                         "id": tc["id"],
                         "name": tc["name"],
-                        "title": title,
-                        "summary": summary,
-                        "risk": risk,
+                        "title": meta["title"],
+                        "summary": meta["summary"],
+                        "risk": meta["risk"],
+                        "preview_diff": meta.get("preview_diff") or "",
+                        "preview_cmd": meta.get("preview_cmd") or "",
+                        "preview_list": meta.get("preview_list") or [],
                         "arguments": tc["arguments"],
                     }
                 )

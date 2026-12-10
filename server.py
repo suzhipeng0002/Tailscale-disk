@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import base64
+import difflib
 import hashlib
 import html as html_lib
 import json
@@ -832,7 +833,20 @@ class TailDriveHandler(BaseHTTPRequestHandler):
                 return True
             return False
 
-        if path in ("/api/save", "/api/mkdir", "/api/rename", "/api/move", "/api/delete", "/api/term/start", "/api/git/action"):
+        if path in (
+            "/api/save",
+            "/api/mkdir",
+            "/api/rename",
+            "/api/move",
+            "/api/delete",
+            "/api/term/start",
+            "/api/git/action",
+            "/api/edit",
+            "/api/shell",
+            "/api/zip",
+            "/api/batch",
+            "/api/copy",
+        ):
             try:
                 data = self._read_json_body()
             except Exception:
@@ -1020,6 +1034,12 @@ class TailDriveHandler(BaseHTTPRequestHandler):
         if path == "/api/search":
             return self._handle_search(qs)
 
+        if path == "/api/grep":
+            return self._handle_grep(qs)
+
+        if path == "/api/analyze":
+            return self._handle_analyze(qs)
+
         if path == "/api/thumb":
             return self._handle_thumb(qs)
 
@@ -1069,6 +1089,16 @@ class TailDriveHandler(BaseHTTPRequestHandler):
             return self._handle_upload(qs)
         if path == "/api/save":
             return self._handle_save()
+        if path == "/api/edit":
+            return self._handle_edit()
+        if path == "/api/shell":
+            return self._handle_shell()
+        if path == "/api/zip":
+            return self._handle_zip()
+        if path == "/api/batch":
+            return self._handle_batch()
+        if path == "/api/copy":
+            return self._handle_copy()
         if path == "/api/term/start":
             return self._handle_term_start()
         if path == "/api/term/input":
@@ -1596,6 +1626,439 @@ class TailDriveHandler(BaseHTTPRequestHandler):
             self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
         except RuntimeError as exc:
             self._send_error_json(str(exc), HTTPStatus.BAD_GATEWAY)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_grep(self, qs: dict[str, list[str]]) -> None:
+        root_id = (qs.get("root") or [""])[0]
+        rel_path = (qs.get("path") or [""])[0]
+        pattern = (qs.get("q") or [""])[0].strip()
+        is_regex = (qs.get("regex") or ["0"])[0] == "1"
+        case_sensitive = (qs.get("case") or ["0"])[0] == "1"
+        if not pattern:
+            return self._send_error_json("缺少搜索内容 q", HTTPStatus.BAD_REQUEST)
+        root = self._get_root_or_404(root_id)
+        if not root:
+            return
+        try:
+            base_root = Path(root["path"]).resolve()
+            target = resolve_safe_path(root["path"], rel_path)
+            if not target.exists():
+                return self._send_error_json("搜索路径不存在", HTTPStatus.NOT_FOUND)
+            flags = 0 if case_sensitive else re.IGNORECASE
+            rx = re.compile(pattern if is_regex else re.escape(pattern), flags)
+        except re.error as exc:
+            return self._send_error_json(f"正则表达式无效：{exc}", HTTPStatus.BAD_REQUEST)
+        except PermissionError as exc:
+            return self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+
+        skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", ".cache", "target"}
+        matches: list[dict[str, Any]] = []
+        files_scanned = 0
+        max_matches = 80
+        max_files = 1200
+
+        def scan_file(fpath: Path) -> None:
+            nonlocal files_scanned
+            if files_scanned >= max_files or len(matches) >= max_matches:
+                return
+            try:
+                st = fpath.stat()
+                if st.st_size > 2 * 1024 * 1024:
+                    return
+                with fpath.open("rb") as fh:
+                    head = fh.read(2048)
+                    if b"\x00" in head:
+                        return
+                    rest = fh.read()
+                text = (head + rest).decode("utf-8", errors="replace")
+            except OSError:
+                return
+            files_scanned += 1
+            rel = fpath.resolve().relative_to(base_root).as_posix()
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if rx.search(line):
+                    matches.append({"path": rel, "line": lineno, "text": line[:260]})
+                    if len(matches) >= max_matches:
+                        break
+
+        if target.is_file():
+            scan_file(target)
+        else:
+            for cur_dir, dirnames, filenames in os.walk(target):
+                dirnames[:] = [d for d in dirnames if d not in skip_dirs and not d.startswith(".")]
+                for fn in filenames:
+                    if fn.startswith("."):
+                        continue
+                    scan_file(Path(cur_dir) / fn)
+                    if files_scanned >= max_files or len(matches) >= max_matches:
+                        break
+                if files_scanned >= max_files or len(matches) >= max_matches:
+                    break
+
+        self._send_json(
+            {
+                "root": root_id,
+                "path": rel_path,
+                "query": pattern,
+                "files_scanned": files_scanned,
+                "truncated": len(matches) >= max_matches or files_scanned >= max_files,
+                "matches": matches,
+            }
+        )
+
+    def _handle_analyze(self, qs: dict[str, list[str]]) -> None:
+        root_id = (qs.get("root") or [""])[0]
+        rel_path = (qs.get("path") or [""])[0]
+        min_mb = float((qs.get("min_mb") or ["0"])[0] or 0)
+        min_bytes = int(max(0.0, min_mb) * 1024 * 1024)
+        root = self._get_root_or_404(root_id)
+        if not root:
+            return
+        try:
+            base_root = Path(root["path"]).resolve()
+            target = resolve_safe_path(root["path"], rel_path)
+            if not target.exists() or not target.is_dir():
+                return self._send_error_json("目标目录不存在", HTTPStatus.NOT_FOUND)
+        except PermissionError as exc:
+            return self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+
+        top_entries: list[dict[str, Any]] = []
+        large_files: list[dict[str, Any]] = []
+        total_files = 0
+        total_bytes = 0
+        max_walk_files = 15000
+        truncated = False
+
+        try:
+            with os.scandir(target) as it:
+                direct_children = list(it)
+        except OSError as exc:
+            return self._send_error_json(f"无法读取目录：{exc}", HTTPStatus.BAD_REQUEST)
+
+        for entry in direct_children:
+            if entry.name in (".DS_Store", ".Spotlight-V100", ".Trashes", ".fseventsd"):
+                continue
+            try:
+                if entry.is_file(follow_symlinks=False):
+                    sz = entry.stat(follow_symlinks=False).st_size
+                    rel = (target / entry.name).resolve().relative_to(base_root).as_posix()
+                    top_entries.append({"name": entry.name, "path": rel, "is_dir": False, "size": sz})
+                    total_bytes += sz
+                    total_files += 1
+                    if sz >= min_bytes:
+                        large_files.append({"path": rel, "size": sz})
+                elif entry.is_dir(follow_symlinks=False):
+                    dir_sz = 0
+                    for cur_d, _dns, fns in os.walk(entry.path):
+                        for fn in fns:
+                            total_files += 1
+                            if total_files > max_walk_files:
+                                truncated = True
+                                break
+                            fp = Path(cur_d) / fn
+                            try:
+                                fsz = fp.stat(follow_symlinks=False).st_size
+                                dir_sz += fsz
+                                if fsz >= min_bytes:
+                                    rel = fp.resolve().relative_to(base_root).as_posix()
+                                    large_files.append({"path": rel, "size": fsz})
+                            except OSError:
+                                pass
+                        if truncated:
+                            break
+                    rel = (target / entry.name).resolve().relative_to(base_root).as_posix()
+                    top_entries.append({"name": entry.name, "path": rel, "is_dir": True, "size": dir_sz})
+                    total_bytes += dir_sz
+            except OSError:
+                continue
+            if truncated:
+                break
+
+        top_entries.sort(key=lambda x: x["size"], reverse=True)
+        large_files.sort(key=lambda x: x["size"], reverse=True)
+        self._send_json(
+            {
+                "root": root_id,
+                "path": rel_path,
+                "total_bytes": total_bytes,
+                "total_files": total_files,
+                "truncated": truncated,
+                "top_entries": top_entries[:25],
+                "large_files": large_files[:25],
+            }
+        )
+
+    def _handle_edit(self) -> None:
+        try:
+            data = self._read_json_body()
+            root = self._get_root_or_404(str(data.get("root") or ""))
+            if not root:
+                return
+            rel = str(data.get("path") or "").strip()
+            old_text = data.get("old_text")
+            new_text = data.get("new_text")
+            replace_all = bool(data.get("replace_all", False))
+            if not rel or not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
+                return self._send_error_json("缺少必要参数 path / old_text / new_text", HTTPStatus.BAD_REQUEST)
+            target = resolve_safe_path(root["path"], rel)
+            if not target.exists() or not target.is_file():
+                return self._send_error_json("目标文件不存在", HTTPStatus.NOT_FOUND)
+            content = target.read_text(encoding="utf-8", errors="replace")
+            occurrences = content.count(old_text)
+            if occurrences == 0:
+                return self._send_error_json("未在文件中找到匹配的原代码片段（请检查缩进与上下文）", HTTPStatus.BAD_REQUEST)
+            if occurrences > 1 and not replace_all:
+                return self._send_error_json(
+                    f"原代码片段在文件中出现了 {occurrences} 次，请提供更多上下文或设置 replace_all=true",
+                    HTTPStatus.BAD_REQUEST,
+                )
+            updated = content.replace(old_text, new_text) if replace_all else content.replace(old_text, new_text, 1)
+            tmp = target.with_name(f".{target.name}.tmp.{uuid.uuid4().hex[:6]}")
+            tmp.write_text(updated, encoding="utf-8")
+            os.replace(tmp, target)
+            diff_lines = list(
+                difflib.unified_diff(
+                    content.splitlines(),
+                    updated.splitlines(),
+                    fromfile=f"a/{rel}",
+                    tofile=f"b/{rel}",
+                    lineterm="",
+                    n=2,
+                )
+            )
+            self._send_json(
+                {
+                    "ok": True,
+                    "path": rel,
+                    "replacements": occurrences if replace_all else 1,
+                    "diff": "\n".join(diff_lines[:120]),
+                    "message": f"已局部更新 {rel}（替换 {occurrences if replace_all else 1} 处）",
+                }
+            )
+        except PermissionError as exc:
+            self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_shell(self) -> None:
+        try:
+            data = self._read_json_body()
+            root = self._get_root_or_404(str(data.get("root") or ""))
+            if not root:
+                return
+            rel = str(data.get("path") or "").strip()
+            command = str(data.get("command") or "").strip()
+            timeout = min(60, max(3, int(data.get("timeout") or 30)))
+            if not command:
+                return self._send_error_json("缺少要执行的命令 command", HTTPStatus.BAD_REQUEST)
+            cwd = resolve_safe_path(root["path"], rel)
+            if not cwd.exists() or not cwd.is_dir():
+                return self._send_error_json("工作目录不存在", HTTPStatus.NOT_FOUND)
+            proc = subprocess.run(
+                command,
+                shell=True,
+                cwd=str(cwd),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            self._send_json(
+                {
+                    "ok": proc.returncode == 0,
+                    "returncode": proc.returncode,
+                    "cwd": str(cwd),
+                    "stdout": (proc.stdout or "")[:12000],
+                    "stderr": (proc.stderr or "")[:8000],
+                    "message": f"命令执行完成（退出码 {proc.returncode}）",
+                }
+            )
+        except subprocess.TimeoutExpired as exc:
+            self._send_json(
+                {
+                    "ok": False,
+                    "returncode": -1,
+                    "stdout": ((exc.stdout or "") if isinstance(exc.stdout, str) else "")[:6000],
+                    "stderr": f"命令执行超时（超过 {exc.timeout}s）",
+                    "message": f"命令执行超时（{exc.timeout}s）",
+                }
+            )
+        except PermissionError as exc:
+            self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_zip(self) -> None:
+        try:
+            data = self._read_json_body()
+            root = self._get_root_or_404(str(data.get("root") or ""))
+            if not root:
+                return
+            action = str(data.get("action") or "").strip().lower()
+            base_root = Path(root["path"]).resolve()
+            if action == "compress":
+                paths = data.get("paths") or []
+                dest_zip = str(data.get("dest_zip") or "").strip()
+                if not paths or not dest_zip:
+                    return self._send_error_json("压缩需要 paths 列表与 dest_zip 路径", HTTPStatus.BAD_REQUEST)
+                if not dest_zip.lower().endswith(".zip"):
+                    dest_zip += ".zip"
+                zip_target = resolve_safe_path(root["path"], dest_zip)
+                zip_target.parent.mkdir(parents=True, exist_ok=True)
+                count = 0
+                with zipfile.ZipFile(zip_target, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                    for rel_item in paths:
+                        src = resolve_safe_path(root["path"], str(rel_item))
+                        if not src.exists():
+                            continue
+                        if src.is_file():
+                            zf.write(src, arcname=src.name)
+                            count += 1
+                        elif src.is_dir():
+                            for cur_d, _dns, fns in os.walk(src):
+                                for fn in fns:
+                                    fp = Path(cur_d) / fn
+                                    arc = Path(src.name) / fp.relative_to(src)
+                                    zf.write(fp, arcname=arc.as_posix())
+                                    count += 1
+                self._send_json(
+                    {
+                        "ok": True,
+                        "dest_zip": zip_target.resolve().relative_to(base_root).as_posix(),
+                        "file_count": count,
+                        "message": f"已打包 {count} 个文件到 {dest_zip}",
+                    }
+                )
+                return
+
+            if action == "extract":
+                zip_rel = str(data.get("zip_path") or "").strip()
+                dest_dir_rel = str(data.get("dest_dir") or "").strip()
+                if not zip_rel:
+                    return self._send_error_json("解压需要 zip_path", HTTPStatus.BAD_REQUEST)
+                zip_src = resolve_safe_path(root["path"], zip_rel)
+                if not zip_src.exists() or not zip_src.is_file():
+                    return self._send_error_json("压缩包不存在", HTTPStatus.NOT_FOUND)
+                dest_dir = resolve_safe_path(root["path"], dest_dir_rel or str(Path(zip_rel).parent))
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest_resolved = dest_dir.resolve()
+                extracted = 0
+                with zipfile.ZipFile(zip_src, "r") as zf:
+                    for info in zf.infolist():
+                        out_path = (dest_resolved / info.filename).resolve()
+                        if dest_resolved != out_path and dest_resolved not in out_path.parents:
+                            raise PermissionError(f"压缩包包含非法路径：{info.filename}")
+                        if info.is_dir():
+                            out_path.mkdir(parents=True, exist_ok=True)
+                        else:
+                            out_path.parent.mkdir(parents=True, exist_ok=True)
+                            with zf.open(info, "r") as src_f, out_path.open("wb") as dst_f:
+                                shutil.copyfileobj(src_f, dst_f)
+                            extracted += 1
+                self._send_json(
+                    {
+                        "ok": True,
+                        "dest_dir": dest_resolved.relative_to(base_root).as_posix() if dest_resolved != base_root else "",
+                        "file_count": extracted,
+                        "message": f"已解压 {extracted} 个文件到 {dest_dir_rel or '/'}",
+                    }
+                )
+                return
+
+            self._send_error_json("action 仅支持 compress 或 extract", HTTPStatus.BAD_REQUEST)
+        except PermissionError as exc:
+            self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+        except zipfile.BadZipFile:
+            self._send_error_json("无效的 ZIP 压缩包文件", HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_batch(self) -> None:
+        try:
+            data = self._read_json_body()
+            root = self._get_root_or_404(str(data.get("root") or ""))
+            if not root:
+                return
+            ops = data.get("ops") or []
+            if not isinstance(ops, list) or not ops:
+                return self._send_error_json("缺少批量操作列表 ops", HTTPStatus.BAD_REQUEST)
+            if len(ops) > 200:
+                return self._send_error_json("单次批量操作最多支持 200 项", HTTPStatus.BAD_REQUEST)
+            done = 0
+            errors: list[str] = []
+            for op in ops:
+                if not isinstance(op, dict):
+                    continue
+                otype = str(op.get("type") or "").strip().lower()
+                try:
+                    if otype == "mkdir":
+                        parent = resolve_safe_path(root["path"], str(op.get("path") or ""))
+                        name = str(op.get("name") or "").strip()
+                        if not name or "/" in name or "\\" in name:
+                            raise ValueError(f"非法文件夹名：{name}")
+                        (parent / name).mkdir(parents=True, exist_ok=True)
+                        done += 1
+                    elif otype == "move":
+                        src = resolve_safe_path(root["path"], str(op.get("path") or ""))
+                        dst_dir = resolve_safe_path(root["path"], str(op.get("target_dir") or ""))
+                        dst_dir.mkdir(parents=True, exist_ok=True)
+                        dst = dst_dir / src.name
+                        if dst.exists():
+                            raise FileExistsError(f"目标已存在：{dst.name}")
+                        shutil.move(str(src), str(dst))
+                        done += 1
+                    elif otype == "rename":
+                        src = resolve_safe_path(root["path"], str(op.get("path") or ""))
+                        new_name = str(op.get("new_name") or "").strip()
+                        if not new_name or "/" in new_name or "\\" in new_name:
+                            raise ValueError(f"非法文件名：{new_name}")
+                        dst = src.parent / new_name
+                        if dst.exists():
+                            raise FileExistsError(f"目标已存在：{new_name}")
+                        src.rename(dst)
+                        done += 1
+                    else:
+                        errors.append(f"不支持的操作类型：{otype}")
+                except Exception as exc:
+                    errors.append(f"{op.get('path') or op.get('name')}: {exc}")
+            self._send_json(
+                {
+                    "ok": len(errors) == 0,
+                    "done": done,
+                    "failed": len(errors),
+                    "errors": errors[:20],
+                    "message": f"批量操作完成：成功 {done} 项" + (f"，失败 {len(errors)} 项" if errors else ""),
+                }
+            )
+        except PermissionError as exc:
+            self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_copy(self) -> None:
+        try:
+            data = self._read_json_body()
+            root = self._get_root_or_404(str(data.get("root") or ""))
+            if not root:
+                return
+            src_rel = str(data.get("path") or "").strip()
+            dst_rel = str(data.get("dest_path") or "").strip()
+            if not src_rel or not dst_rel:
+                return self._send_error_json("缺少 path 或 dest_path", HTTPStatus.BAD_REQUEST)
+            src = resolve_safe_path(root["path"], src_rel)
+            dst = resolve_safe_path(root["path"], dst_rel)
+            if not src.exists():
+                return self._send_error_json("源文件/目录不存在", HTTPStatus.NOT_FOUND)
+            if dst.exists() and dst.is_dir():
+                dst = dst / src.name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                shutil.copytree(src, dst, dirs_exist_ok=True)
+            else:
+                shutil.copy2(src, dst)
+            self._send_json({"ok": True, "message": f"已复制 {src_rel} → {dst_rel}"})
+        except PermissionError as exc:
+            self._send_error_json(str(exc), HTTPStatus.FORBIDDEN)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 

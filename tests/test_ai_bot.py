@@ -95,6 +95,153 @@ class TestAiBot(unittest.TestCase):
         with self.assertRaises(ValueError):
             ai_bot.run_ai_chat({}, [{"role": "user", "content": "你好"}], None, port=8765)
 
+    def test_describe_pending_actions_with_previews(self):
+        edit_meta = ai_bot._describe_pending_action(
+            "edit_file",
+            {"root_id": "mac", "path": "app.py", "old_text": "x = 1\n", "new_text": "x = 2\n"},
+        )
+        self.assertIn("-x = 1", edit_meta["preview_diff"])
+        self.assertIn("+x = 2", edit_meta["preview_diff"])
+
+        shell_meta = ai_bot._describe_pending_action(
+            "run_shell",
+            {"root_id": "mac", "path": "", "command": "pytest -q"},
+        )
+        self.assertEqual(shell_meta["risk"], "danger")
+        self.assertEqual(shell_meta["preview_cmd"], "pytest -q")
+
+        batch_meta = ai_bot._describe_pending_action(
+            "batch_organize",
+            {
+                "root_id": "mac",
+                "ops": [
+                    {"type": "mkdir", "path": "", "name": "images"},
+                    {"type": "move", "path": "a.png", "target_dir": "images"},
+                ],
+            },
+        )
+        self.assertEqual(len(batch_meta["preview_list"]), 2)
+
+        copy_meta = ai_bot._describe_pending_action(
+            "copy_path",
+            {"src_root_id": "mac_hd", "src_path": "a.txt", "dst_root_id": "sh_root", "dst_path": "docs/a.txt"},
+        )
+        self.assertIn("跨设备复制", copy_meta["title"])
+
+    def test_server_coding_and_file_endpoints_end_to_end(self):
+        import json
+        import tempfile
+        import threading
+        from pathlib import Path
+        from urllib.request import Request, urlopen
+
+        import server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root_dir = Path(tmp)
+            (root_dir / "hello.py").write_text("def greet():\n    return 'hello'\n", encoding="utf-8")
+            (root_dir / "note.txt").write_text("alpha\nbeta\n", encoding="utf-8")
+
+            cfg = {
+                "host": "127.0.0.1",
+                "port": 0,
+                "local_device_name": "TestMac",
+                "local_roots": [{"id": "test_root", "name": "Test", "path": str(root_dir)}],
+                "auto_mount_volumes": False,
+                "remote_devices": [],
+            }
+            httpd = server.create_server(cfg)
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                # 1. grep_code
+                with urlopen(f"http://127.0.0.1:{port}/api/grep?root=test_root&q=greet", timeout=5) as r:
+                    grep_res = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(len(grep_res["matches"]), 1)
+                self.assertEqual(grep_res["matches"][0]["path"], "hello.py")
+                self.assertEqual(grep_res["matches"][0]["line"], 1)
+
+                # 2. edit_file
+                req = Request(
+                    f"http://127.0.0.1:{port}/api/edit",
+                    data=json.dumps(
+                        {"root": "test_root", "path": "hello.py", "old_text": "'hello'", "new_text": "'world'"}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req, timeout=5) as r:
+                    edit_res = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(edit_res["ok"])
+                self.assertIn("'world'", (root_dir / "hello.py").read_text(encoding="utf-8"))
+
+                # 3. analyze_storage
+                with urlopen(f"http://127.0.0.1:{port}/api/analyze?root=test_root&min_mb=0", timeout=5) as r:
+                    ana_res = json.loads(r.read().decode("utf-8"))
+                self.assertGreaterEqual(ana_res["total_files"], 2)
+
+                # 4. batch_organize + copy + zip compress/extract
+                req_batch = Request(
+                    f"http://127.0.0.1:{port}/api/batch",
+                    data=json.dumps(
+                        {
+                            "root": "test_root",
+                            "ops": [
+                                {"type": "mkdir", "path": "", "name": "docs"},
+                                {"type": "move", "path": "note.txt", "target_dir": "docs"},
+                            ],
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req_batch, timeout=5) as r:
+                    batch_res = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(batch_res["ok"])
+                self.assertTrue((root_dir / "docs" / "note.txt").exists())
+
+                req_zip = Request(
+                    f"http://127.0.0.1:{port}/api/zip",
+                    data=json.dumps(
+                        {"root": "test_root", "action": "compress", "paths": ["docs", "hello.py"], "dest_zip": "pack.zip"}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req_zip, timeout=5) as r:
+                    zip_res = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(zip_res["ok"])
+                self.assertTrue((root_dir / "pack.zip").exists())
+
+                req_unzip = Request(
+                    f"http://127.0.0.1:{port}/api/zip",
+                    data=json.dumps(
+                        {"root": "test_root", "action": "extract", "zip_path": "pack.zip", "dest_dir": "unpacked"}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req_unzip, timeout=5) as r:
+                    unzip_res = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(unzip_res["ok"])
+                self.assertTrue((root_dir / "unpacked" / "hello.py").exists())
+
+                # 5. shell command
+                req_sh = Request(
+                    f"http://127.0.0.1:{port}/api/shell",
+                    data=json.dumps({"root": "test_root", "path": "", "command": "echo ok-shell"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlopen(req_sh, timeout=5) as r:
+                    sh_res = json.loads(r.read().decode("utf-8"))
+                self.assertTrue(sh_res["ok"])
+                self.assertIn("ok-shell", sh_res["stdout"])
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
