@@ -314,23 +314,12 @@
         <div class="ai-empty-state">
           <div class="ai-empty-icon">✦</div>
           <div class="ai-empty-title">Tailscale Disk AI 助手</div>
-          <div class="ai-empty-sub">跨设备搜索文件、查看节点与磁盘状态、快速管理缓存与目录，配置模型后支持深度代码与文档分析。</div>
+          <div class="ai-empty-sub">跨设备搜索文件、查看节点与磁盘状态、快速管理缓存与目录；直接点击下方快捷指令即可使用。</div>
           ${unconfiguredBanner}
-          <div class="ai-quick-prompts">
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="查看当前所有节点的在线状态和磁盘剩余空间">查看所有节点状态与剩余空间</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="列出当前目录">列出当前目录下的文件</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="检查本机缓存占用">检查本机缓存占用</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="帮助">查看免配置快捷指令清单</button>
-          </div>
         </div>
       `;
       $("aiEmptyGoConfigBtn")?.addEventListener("click", () => {
         window.TailscaleDiskApp?.openSettingsModal?.("ai");
-      });
-      list.querySelectorAll("[data-ai-prompt]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          sendMessage(btn.getAttribute("data-ai-prompt") || "");
-        });
       });
       return;
     }
@@ -550,6 +539,25 @@
     });
     $("aiSendBtn")?.addEventListener("click", () => {
       sendMessage($("aiChatInput")?.value || "");
+    });
+
+    const shortcutBar = $("aiShortcutBar");
+    shortcutBar?.querySelectorAll("[data-ai-run]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cmd = btn.getAttribute("data-ai-run") || "";
+        if (cmd) sendMessage(cmd);
+      });
+    });
+    shortcutBar?.querySelectorAll("[data-ai-prefill]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prefix = btn.getAttribute("data-ai-prefill") || "";
+        const inp = $("aiChatInput");
+        if (!inp) return;
+        inp.value = prefix;
+        inp.focus();
+        inp.setSelectionRange(prefix.length, prefix.length);
+        inp.dispatchEvent(new Event("input"));
+      });
     });
 
     document.addEventListener("keydown", (e) => {

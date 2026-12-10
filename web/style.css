@@ -5389,9 +5389,41 @@ body.no-scroll {
   40% { opacity: 1; transform: scale(1); }
 }
 
+.ai-shortcut-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 9px 13px 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.ai-sc-btn {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(30, 41, 59, 0.78);
+  color: #cbd5e1;
+  font-size: 11.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.ai-sc-btn:hover {
+  border-color: rgba(96, 165, 250, 0.55);
+  background: rgba(59, 130, 246, 0.18);
+  color: #f8fafc;
+}
+
+.ai-sc-btn.is-prefill {
+  border-style: dashed;
+  border-color: rgba(96, 165, 250, 0.34);
+  color: #93c5fd;
+}
+
 .ai-composer {
-  padding: 11px 13px;
-  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  padding: 8px 13px 11px;
   background: rgba(15, 23, 42, 0.88);
   display: flex;
   align-items: flex-end;

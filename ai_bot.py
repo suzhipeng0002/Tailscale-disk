@@ -932,7 +932,7 @@ def _run_local_fallback_chat(
 
     # 4. Start/Stop remote node service (requires confirmation)
     m_svc = re.match(r"^(启动|停止|开启|关闭)\s*(.+?)(?:服务|节点)?$", last_user)
-    if m_svc and any(k in last_user for k in ("服务", "节点")) or re.match(r"^/(start|stop)\s+(.+)$", low):
+    if (m_svc and m_svc.group(2).strip()) or re.match(r"^/(start|stop)\s+(.+)$", low):
         if low.startswith("/start") or low.startswith("/stop"):
             act = "start" if low.startswith("/start") else "stop"
             target_kw = last_user.split(None, 1)[1].strip()
