@@ -1,0 +1,41 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "refresh_interval_sec": 20,
+  "excluded_os": ["ios", "android"],
+  "local_roots": [
+    {
+      "id": "home",
+      "name": "主目录",
+      "path": "~"
+    }
+  ],
+  "auto_mount_volumes": true,
+  "cache_max_mb": 2048,
+  "auto_update": {
+    "enabled": true,
+    "github_repo": "",
+    "branch": "main",
+    "check_interval_minutes": 60,
+    "sync_peers_after_update": true
+  },
+  "remote_devices": [
+    {
+      "tailscale_ip": "100.64.0.10",
+      "name": "Linux 服务器",
+      "ssh_user": "root",
+      "ssh_host": "100.64.0.10",
+      "ssh_port": 22,
+      "agent_url": "http://100.64.0.10:8765",
+      "roots": [
+        {
+          "id": "remote-linux-root",
+          "remote_root_id": "root",
+          "name": "Linux 服务器 /",
+          "path": "/",
+          "mount": "/"
+        }
+      ]
+    }
+  ]
+}

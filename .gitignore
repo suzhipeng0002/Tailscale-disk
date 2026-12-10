@@ -1,0 +1,22 @@
+# Local runtime config (contains personal paths & Tailscale IPs)
+config.json
+
+# Built macOS app bundle
+Tailscale Disk.app/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Desktop build outputs
+build/
+dist/
+*.spec
+
+# OS & logs
+.DS_Store
+*.log
+.vscode/
+.idea/

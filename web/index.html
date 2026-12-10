@@ -1,0 +1,590 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Tailscale Disk">
+  <meta name="theme-color" content="#0b1120">
+  <title>Tailscale Disk · 私人网盘</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/style.css?v=23">
+</head>
+<body>
+  <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-dot"></div>
+        <div class="brand-text">
+          <h1>Tailscale Disk</h1>
+          <p class="subtitle" id="accessHint">私有网络存储总控</p>
+        </div>
+      </div>
+
+      <div class="tailnet-switcher" id="tailnetSwitcher">
+        <div class="tailnet-sw-label">当前局域网 (Tailnet)</div>
+        <div class="tailnet-sw-row">
+          <select id="tailnetSelect" class="select tailnet-select" aria-label="切换 Tailscale 局域网"></select>
+          <button class="btn btn-secondary btn-sm icon-only" id="tailnetManageBtn" type="button" title="Tailscale 局域网管理">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-scroll">
+        <div class="sidebar-section-title">视图</div>
+        <button class="nav-item active" id="navAllDevices" type="button" data-select-device="__all__">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span class="nav-label">全部设备总览</span>
+          <span class="nav-count" id="navAllCount">-</span>
+        </button>
+        <button class="nav-item" id="navTopology" type="button" data-select-device="__topology__">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M10.8 7.2 6.2 15.8M13.2 7.2l4.6 8.6M7.5 18h9"/></svg>
+          <span class="nav-label">网络拓扑</span>
+          <span class="nav-count" id="navTopoCount">-</span>
+        </button>
+        <button class="nav-item" id="navDeviceManage" type="button" data-select-device="__devices_manage__">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><circle cx="6.5" cy="6.5" r="1" fill="currentColor"/><circle cx="6.5" cy="17.5" r="1" fill="currentColor"/><path d="M14 6.5h4M14 17.5h4"/></svg>
+          <span class="nav-label">设备管理</span>
+          <span class="nav-count" id="navManageCount">-</span>
+        </button>
+
+        <div class="sidebar-section-title" style="margin-top:14px;">存储设备</div>
+        <div class="sidebar-devices" id="sidebarDevices"></div>
+      </div>
+
+      <div class="update-banner hidden" id="updateBanner">
+        <div class="update-banner-text">
+          <span class="update-banner-dot"></span>
+          <span id="updateBannerLabel">发现新版本</span>
+        </div>
+        <div class="update-banner-actions">
+          <button class="btn btn-primary btn-sm" id="updateBannerApplyBtn" type="button">立即更新</button>
+          <button class="update-banner-close" id="updateBannerDismissBtn" type="button" title="本次暂不提示">×</button>
+        </div>
+      </div>
+
+      <div class="sidebar-footer">
+        <span class="refresh-meta" id="refreshMeta">准备加载…</span>
+        <div class="sidebar-footer-actions">
+          <button class="btn btn-secondary btn-sm sidebar-icon-btn" id="manualRefreshBtn" type="button" title="立即刷新" aria-label="立即刷新">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+          </button>
+          <button class="btn btn-secondary btn-sm sidebar-icon-btn" id="navSettingsBtn" type="button" title="系统设置" aria-label="系统设置">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span class="sidebar-settings-dot hidden" id="navSettingsBadge"></span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div class="mobile-topbar">
+        <button class="btn btn-secondary btn-sm" id="mobileSidebarBtn" type="button">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span>设备列表</span>
+        </button>
+        <span class="mobile-title" id="mobileCurrentTitle">全部设备总览</span>
+      </div>
+
+      <div class="app">
+        <div class="main-header">
+          <div>
+            <h2 class="page-title" id="mainPageTitle">全部设备总览</h2>
+            <p class="page-sub" id="mainPageSub">所有非手机 Tailscale 存储节点与磁盘状态</p>
+          </div>
+        </div>
+
+    <section class="summary-grid" id="summaryGrid">
+      <div class="stat-card">
+        <span class="stat-label">在线设备</span>
+        <strong class="stat-value" id="statDevices">-</strong>
+        <span class="stat-sub" id="statDevicesSub">手机仅作访问端，不计入节点</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">存储总量</span>
+        <strong class="stat-value" id="statTotal">-</strong>
+        <span class="stat-sub" id="statTotalSub">APFS 共享池只统计一次</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">已用空间</span>
+        <strong class="stat-value" id="statUsed">-</strong>
+        <span class="stat-sub" id="statUsedSub">-</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">可用空间</span>
+        <strong class="stat-value accent" id="statFree">-</strong>
+        <span class="stat-sub" id="statExcludedSub">未知容量不计入合计</span>
+      </div>
+    </section>
+
+    <div class="alert hidden" id="globalAlert"></div>
+
+    <section class="topo-workspace hidden" id="topologyPanel">
+      <div class="topo-toolbar">
+        <div class="topo-kpis">
+          <div class="topo-kpi">
+            <span class="topo-kpi-label">全网节点</span>
+            <strong class="topo-kpi-val" id="topoKpiNodes">-</strong>
+          </div>
+          <div class="topo-kpi">
+            <span class="topo-kpi-label">互联链路</span>
+            <strong class="topo-kpi-val" id="topoKpiLinks">-</strong>
+          </div>
+          <div class="topo-kpi">
+            <span class="topo-kpi-label">中继区域</span>
+            <strong class="topo-kpi-val accent" id="topoKpiDerp">-</strong>
+          </div>
+        </div>
+        <div class="topo-actions">
+          <button class="btn btn-primary btn-sm" id="topoPingBtn" type="button">
+            <svg class="ico topo-spin-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            <span>实时测速</span>
+          </button>
+          <button class="btn btn-secondary btn-sm" id="topoResetBtn" type="button">重置布局</button>
+        </div>
+      </div>
+
+      <div class="topo-layout">
+        <div class="topo-stage" id="topoStage">
+          <svg class="topo-svg" id="topoSvg"></svg>
+          <div class="topo-edge-pills" id="topoEdgePills"></div>
+          <div class="topo-nodes" id="topoNodes"></div>
+          <div class="topo-legend">
+            <span class="topo-leg-item"><i class="dot direct"></i>P2P 直连</span>
+            <span class="topo-leg-item"><i class="dot relay"></i>DERP 中继</span>
+            <span class="topo-leg-item"><i class="dot online"></i>在线待机</span>
+            <span class="topo-leg-item"><i class="dot offline"></i>离线</span>
+            <span class="topo-leg-tip">拖拽节点调整布局 · 点击查看详情</span>
+          </div>
+        </div>
+        <aside class="topo-inspector" id="topoInspector"></aside>
+      </div>
+    </section>
+
+    <section class="device-manage-workspace hidden" id="deviceManagePanel">
+      <div id="deviceManageBody">
+        <div class="empty">正在扫描当前 Tailscale 账号与在线节点…</div>
+      </div>
+    </section>
+
+    <section class="panel" id="devicesPanel">
+      <div class="panel-header">
+        <h2>设备与磁盘明细</h2>
+        <span class="hint">每 20 秒静默刷新，不打断文件编辑</span>
+      </div>
+      <div class="devices-list" id="devicesList"></div>
+    </section>
+
+    <section class="panel file-panel" id="fileBrowserPanel">
+      <div class="panel-header file-header">
+        <div class="file-title-group">
+          <div class="drive-picker">
+            <svg class="ico ico-drive" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="13" width="18" height="7" rx="2.5"/><path d="M5 13 7.5 6.5A2 2 0 0 1 9.4 5h5.2a2 2 0 0 1 1.9 1.5L19 13"/><circle cx="17" cy="16.5" r="1" fill="currentColor" stroke="none"/></svg>
+            <select id="rootSelect" class="select drive-select" aria-label="选择磁盘"></select>
+          </div>
+          <span class="dir-summary" id="dirSummary"></span>
+        </div>
+        <div class="file-actions">
+          <div class="search-compound">
+            <svg class="ico ico-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="searchInput" class="search-input" type="search" placeholder="搜索文件名… (回车)" autocomplete="off">
+            <span class="search-divider"></span>
+            <select id="searchScope" class="select select-bare" aria-label="搜索范围">
+              <option value="root">整个磁盘</option>
+              <option value="dir">当前目录</option>
+            </select>
+            <button class="search-go-btn" id="searchBtn" type="button">搜索</button>
+          </div>
+          <button class="btn btn-secondary btn-toolbar" id="openCurrentIdeBtn" type="button" title="在软件内嵌 VS Code 中打开当前目录">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>
+            <span>代码模式</span>
+          </button>
+          <button class="btn btn-secondary btn-toolbar" id="newFolderBtn" type="button">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6m-3-3h6"/></svg>
+            <span>新建文件夹</span>
+          </button>
+          <label class="btn btn-primary btn-toolbar upload-label">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            <span>上传</span>
+            <input id="uploadInput" type="file" multiple hidden>
+          </label>
+        </div>
+      </div>
+
+      <div class="finder-toolbar">
+        <div class="filter-pills" id="filterPills">
+          <button class="pill active" type="button" data-filter="all">全部</button>
+          <button class="pill" type="button" data-filter="dir">文件夹</button>
+          <button class="pill" type="button" data-filter="image">图片</button>
+          <button class="pill" type="button" data-filter="video">视频</button>
+          <button class="pill" type="button" data-filter="doc">文档</button>
+        </div>
+        <div class="view-sort-group">
+          <button class="btn btn-secondary btn-sm" id="toggleHiddenBtn" type="button" title="快捷键: Cmd+Shift+.">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span id="toggleHiddenLabel">隐藏文件</span>
+          </button>
+          <div class="sort-compound">
+            <select id="sortSelect" class="select select-bare" aria-label="排序字段">
+              <option value="name">按名称</option>
+              <option value="mtime">按修改时间</option>
+              <option value="size">按大小</option>
+              <option value="type">按类型</option>
+            </select>
+            <span class="search-divider"></span>
+            <button class="sort-dir-btn" id="sortDirBtn" type="button" title="点击切换升序/降序">
+              <svg class="ico" id="sortDirIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>
+              <span id="sortDirLabel">升序</span>
+            </button>
+          </div>
+          <div class="view-toggle" role="group" aria-label="视图切换">
+            <button class="btn btn-secondary btn-sm icon-only active" id="viewListBtn" type="button" title="列表视图">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+            </button>
+            <button class="btn btn-secondary btn-sm icon-only" id="viewGridBtn" type="button" title="图标网格视图">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="search-banner hidden" id="searchBanner">
+        <span id="searchBannerText">搜索结果</span>
+        <button class="btn btn-ghost btn-sm" id="clearSearchBtn" type="button">退出搜索</button>
+      </div>
+
+      <div class="inline-form hidden" id="mkdirForm">
+        <input id="mkdirInput" class="input" type="text" placeholder="输入新文件夹名称…" autocomplete="off">
+        <button class="btn btn-primary" id="mkdirConfirmBtn" type="button">创建</button>
+        <button class="btn btn-ghost" id="mkdirCancelBtn" type="button">取消</button>
+      </div>
+
+      <div class="inline-form hidden" id="moveForm">
+        <span class="move-label" id="moveLabel">移动到：</span>
+        <input id="moveDestInput" class="input" type="text" placeholder="输入目标目录相对路径（留空移到磁盘根目录）" autocomplete="off">
+        <button class="btn btn-primary" id="moveConfirmBtn" type="button">确定移动</button>
+        <button class="btn btn-ghost" id="moveCancelBtn" type="button">取消</button>
+      </div>
+
+      <div class="upload-progress hidden" id="uploadProgress">
+        <div class="upload-progress-text" id="uploadProgressText">正在上传…</div>
+        <div class="bar"><div class="bar-fill" id="uploadProgressFill" style="width:0%"></div></div>
+      </div>
+
+      <nav class="breadcrumbs" id="breadcrumbs"></nav>
+
+      <div class="file-list" id="fileList">
+        <div class="empty">点击上方磁盘的「浏览文件」或选择存储根开始浏览</div>
+      </div>
+    </section>
+      </div>
+    </main>
+  </div>
+
+  <div class="modal hidden" id="previewModal" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="previewBackdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="previewTitle">文件简介</h3>
+        <div class="modal-actions">
+          <a id="previewDownloadBtn" class="btn btn-primary btn-sm" href="#" download>下载</a>
+          <button id="previewCloseBtn" class="btn btn-ghost btn-sm" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="modal-body" id="previewBody"></div>
+    </div>
+  </div>
+
+  <div class="ide-overlay hidden" id="ideOverlay">
+    <div class="ide-topbar">
+      <div class="ide-topbar-left">
+        <button class="btn btn-secondary btn-sm" id="ideBackBtn" type="button">← 返回网盘</button>
+        <span class="badge badge-info">代码工作区</span>
+        <span class="ide-path" id="idePathLabel">-</span>
+      </div>
+      <div class="ide-topbar-right">
+        <div class="ide-sym-box">
+          <input id="ideSymbolInput" class="input ide-sym-input" type="search" placeholder="跳转定义 (Cmd+点击代码或输入符号)…" autocomplete="off">
+          <button class="btn btn-secondary btn-sm" id="ideSymbolBtn" type="button">跳转</button>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="ideGitToggleBtn" type="button" title="Git 源代码管理">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4-3 5-6 5H8.5"/></svg>
+          <span>Git</span>
+          <span class="git-top-badge hidden" id="ideGitTopBadge">0</span>
+        </button>
+        <button class="btn btn-secondary btn-sm" id="ideTermToggleBtn" type="button" title="快捷键: Ctrl+`">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m4 17 6-6-6-6M12 19h8"/></svg>
+          <span>终端</span>
+        </button>
+        <button class="btn btn-secondary btn-sm hidden" id="ideMdToggleBtn" type="button">查看源码</button>
+        <button class="btn btn-secondary btn-sm hidden" id="ideEditToggleBtn" type="button">编辑</button>
+        <button class="btn btn-primary btn-sm hidden" id="ideSaveBtn" type="button">保存 (⌘S)</button>
+      </div>
+    </div>
+
+    <div class="ide-body">
+      <aside class="ide-tree-pane">
+        <div class="ide-side-tabs">
+          <button class="ide-side-tab active" id="ideSideFilesBtn" type="button">文件</button>
+          <button class="ide-side-tab" id="ideSideGitBtn" type="button">Git <span class="git-side-badge hidden" id="ideGitCount">0</span></button>
+        </div>
+        <div class="ide-side-pane" id="ideFilesPane">
+          <div class="ide-tree-head">
+            <input id="ideTreeFilter" class="input ide-tree-filter" type="search" placeholder="筛选项目文件…" autocomplete="off">
+          </div>
+          <div class="ide-tree" id="ideTree"></div>
+        </div>
+        <div class="ide-side-pane hidden" id="ideGitPane"></div>
+      </aside>
+
+      <div class="ide-editor-pane">
+        <div class="ide-tabs" id="ideTabs"></div>
+        <div class="ide-content" id="ideContent">
+          <div class="empty">从左侧项目目录选择一个文件开始查看或编辑</div>
+        </div>
+
+        <div class="ide-term-panel hidden" id="ideTermPanel">
+          <div class="ide-term-resizer" id="ideTermResizer" title="拖动调整终端高度"></div>
+          <div class="ide-term-head">
+            <div class="ide-term-head-left">
+              <span class="term-tab-active">
+                <svg class="ico" style="width:13px;height:13px" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m4 17 6-6-6-6M12 19h8"/></svg>
+                <span>TERMINAL</span>
+              </span>
+              <div class="term-tabs-bar" id="ideTermTabs"></div>
+              <button class="icon-btn" id="ideTermNewBtn" type="button" title="新建终端">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+              </button>
+              <span class="ide-term-cwd" id="ideTermCwd">-</span>
+            </div>
+            <div class="ide-term-head-right">
+              <button class="icon-btn" id="ideTermCtrlCBtn" type="button" title="中断当前命令 (Ctrl+C)">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+              </button>
+              <button class="icon-btn" id="ideTermClearBtn" type="button" title="清空终端">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m2 0v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V6"/></svg>
+              </button>
+              <button class="icon-btn" id="ideTermRestartBtn" type="button" title="重启终端会话">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+              </button>
+              <button class="icon-btn" id="ideTermCloseBtn" type="button" title="收起终端 (Ctrl+`)">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="ide-term-body" id="ideTermBody">
+            <div class="ide-term-blocks" id="ideTermOutput"></div>
+            <div class="ide-term-live-prompt">
+              <span class="term-prompt-dir" id="ideTermPromptDir">~</span>
+              <span class="term-prompt-chevron">❯</span>
+              <input id="ideTermInput" class="ide-term-input" type="text" placeholder="输入命令并回车…" autocomplete="off" spellcheck="false">
+            </div>
+          </div>
+        </div>
+
+        <div class="ide-jump-popover hidden" id="ideJumpPopover">
+          <div class="ide-jump-head">
+            <span id="ideJumpTitle">定义位置</span>
+            <button class="btn btn-ghost btn-sm" id="ideJumpCloseBtn" type="button">关闭</button>
+          </div>
+          <div class="ide-jump-list" id="ideJumpList"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-featured Video Player Overlay -->
+  <div class="vp-overlay hidden" id="vpOverlay">
+    <div class="vp-topbar">
+      <div class="vp-topbar-left">
+        <button class="btn btn-secondary btn-sm" id="vpCloseBtn" type="button">← 返回网盘</button>
+        <span class="badge badge-info" id="vpModeBadge">VIDEO</span>
+        <span class="vp-title" id="vpTitle">-</span>
+      </div>
+      <div class="vp-topbar-right">
+        <select class="select vp-speed" id="vpQualitySelect" aria-label="画质切换" title="画质切换（HEVC 硬件压缩）">
+          <option value="orig">原画</option>
+          <option value="1080p">高清 1080p</option>
+          <option value="720p">流畅 720p</option>
+        </select>
+        <button class="btn btn-secondary btn-sm" id="vpToggleListBtn" type="button">播放列表</button>
+        <a class="btn btn-primary btn-sm" id="vpDownloadBtn" href="#" download>下载视频</a>
+      </div>
+    </div>
+
+    <div class="vp-main">
+      <div class="vp-stage" id="vpStage">
+        <video class="vp-video" id="vpVideo" playsinline webkit-playsinline preload="auto"></video>
+        <div class="vp-controls">
+          <input class="vp-seek" id="vpSeekBar" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+          <div class="vp-controls-row">
+            <div class="vp-ctrl-left">
+              <button class="btn btn-primary btn-sm" id="vpPlayBtn" type="button">▶ 播放</button>
+              <button class="btn btn-secondary btn-sm" id="vpPrevBtn" type="button" title="上一个视频">⏮</button>
+              <button class="btn btn-secondary btn-sm" id="vpBack10Btn" type="button" title="快退 10 秒 (←)">-10s</button>
+              <button class="btn btn-secondary btn-sm" id="vpFwd10Btn" type="button" title="快进 10 秒 (→)">+10s</button>
+              <button class="btn btn-secondary btn-sm" id="vpNextBtn" type="button" title="下一个视频">⏭</button>
+              <span class="vp-time" id="vpTimeLabel">00:00 / 00:00</span>
+            </div>
+            <div class="vp-ctrl-right">
+              <select class="select vp-speed" id="vpSpeedSelect" aria-label="播放倍速">
+                <option value="0.5">0.5x</option>
+                <option value="0.75">0.75x</option>
+                <option value="1" selected>1.0x</option>
+                <option value="1.25">1.25x</option>
+                <option value="1.5">1.5x</option>
+                <option value="2">2.0x</option>
+              </select>
+              <button class="btn btn-secondary btn-sm" id="vpMuteBtn" type="button" title="静音 (M)">🔊</button>
+              <input class="vp-vol" id="vpVolBar" type="range" min="0" max="100" value="100" aria-label="音量">
+              <button class="btn btn-secondary btn-sm" id="vpShotBtn" type="button" title="截取当前画面">截图</button>
+              <button class="btn btn-secondary btn-sm" id="vpFullBtn" type="button" title="全屏 (F)">全屏</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside class="vp-sidebar" id="vpSidebar">
+        <div class="vp-sidebar-head">当前目录视频</div>
+        <div class="vp-playlist" id="vpPlaylist"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Full-featured Text Editor Overlay -->
+  <div class="te-overlay hidden" id="teOverlay">
+    <div class="te-topbar">
+      <div class="te-topbar-left">
+        <button class="btn btn-secondary btn-sm" id="teCloseBtn" type="button">← 返回网盘</button>
+        <span class="badge badge-info">文本编辑器</span>
+        <span class="te-title" id="teTitle">-</span>
+        <span class="badge badge-warn hidden" id="teDirtyBadge">未保存</span>
+        <span class="te-path" id="tePath">-</span>
+      </div>
+      <div class="te-topbar-right">
+        <button class="btn btn-secondary btn-sm" id="teFindToggleBtn" type="button" title="查找与替换 (⌘F)">查找/替换</button>
+        <button class="btn btn-secondary btn-sm" id="teWrapBtn" type="button" title="自动换行">换行</button>
+        <button class="btn btn-secondary btn-sm hidden" id="teMdSplitBtn" type="button" title="Markdown 实时分屏预览">MD 预览</button>
+        <div class="te-font-group">
+          <button class="btn btn-secondary btn-sm" id="teFontDecBtn" type="button" title="减小字号">A-</button>
+          <button class="btn btn-secondary btn-sm" id="teFontIncBtn" type="button" title="增大字号">A+</button>
+        </div>
+        <a class="btn btn-secondary btn-sm" id="teDownloadBtn" href="#" download>下载</a>
+        <button class="btn btn-primary btn-sm" id="teSaveBtn" type="button">保存 (⌘S)</button>
+      </div>
+    </div>
+
+    <div class="te-findbar hidden" id="teFindBar">
+      <input class="input te-find-input" id="teFindInput" type="search" placeholder="查找内容…" autocomplete="off">
+      <span class="te-find-count" id="teFindCount"></span>
+      <button class="btn btn-secondary btn-sm" id="teFindPrevBtn" type="button">上一个</button>
+      <button class="btn btn-secondary btn-sm" id="teFindNextBtn" type="button">下一个</button>
+      <span class="search-divider"></span>
+      <input class="input te-find-input" id="teReplaceInput" type="text" placeholder="替换为…" autocomplete="off">
+      <button class="btn btn-secondary btn-sm" id="teReplaceOneBtn" type="button">替换</button>
+      <button class="btn btn-secondary btn-sm" id="teReplaceAllBtn" type="button">全部替换</button>
+      <button class="btn btn-ghost btn-sm" id="teFindCloseBtn" type="button">关闭</button>
+    </div>
+
+    <div class="te-body">
+      <div class="te-scroll" id="teScrollArea">
+        <div class="code-editor-wrap te-editor-wrap" id="teEditorWrap">
+          <div class="code-gutter" id="teGutter">1</div>
+          <div class="code-overlay-box">
+            <pre class="code-highlight-layer" id="teHighlight"></pre>
+            <textarea class="ide-textarea" id="teTextarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+          </div>
+        </div>
+      </div>
+      <div class="te-md-pane hidden" id="teMdPane">
+        <div class="md-preview" id="teMdPreview"></div>
+      </div>
+    </div>
+
+    <div class="te-statusbar">
+      <span id="teStatusLeft">行 1, 列 1</span>
+      <span id="teStatusRight">TXT · UTF-8</span>
+    </div>
+  </div>
+
+  <!-- Built-in Document & Media Viewer Overlay (PDF / DOCX / XLSX / PPTX / Image / Audio) -->
+  <div class="dv-overlay hidden" id="dvOverlay">
+    <div class="dv-topbar">
+      <div class="dv-topbar-left">
+        <button class="btn btn-secondary btn-sm" id="dvCloseBtn" type="button">← 返回网盘</button>
+        <span class="badge badge-info" id="dvTypeBadge">DOC</span>
+        <span class="vp-title" id="dvTitle">-</span>
+      </div>
+      <div class="dv-topbar-right">
+        <div class="dv-img-tools hidden" id="dvImgTools">
+          <button class="btn btn-secondary btn-sm" id="dvZoomOutBtn" type="button">缩小</button>
+          <button class="btn btn-secondary btn-sm" id="dvZoomResetBtn" type="button">1:1</button>
+          <button class="btn btn-secondary btn-sm" id="dvZoomInBtn" type="button">放大</button>
+          <button class="btn btn-secondary btn-sm" id="dvRotateBtn" type="button">旋转</button>
+        </div>
+        <a class="btn btn-secondary btn-sm hidden" id="dvOpenTabBtn" href="#" target="_blank" rel="noopener">新标签全页查看</a>
+        <a class="btn btn-primary btn-sm" id="dvDownloadBtn" href="#" download>下载原文件</a>
+      </div>
+    </div>
+    <div class="dv-body" id="dvBody"></div>
+  </div>
+
+  <div class="onboard-modal hidden" id="settingsModal">
+    <div class="onboard-backdrop" id="settingsBackdrop"></div>
+    <div class="onboard-card" style="max-width:860px;">
+      <div class="onboard-head">
+        <div>
+          <h3>系统设置</h3>
+          <p class="onboard-sub">本地下载、版本更新、缓存与 Tailscale 局域网管理</p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="btn btn-secondary btn-sm hidden" id="onboardRefreshBtn" type="button">重新扫描</button>
+          <button class="btn btn-secondary btn-sm" id="settingsCloseBtn" type="button">关闭</button>
+        </div>
+      </div>
+      <div class="settings-tabs">
+        <button class="settings-tab active" id="settingsTabGeneral" type="button" data-settings-tab="general">常规设置</button>
+        <button class="settings-tab" id="settingsTabTailnet" type="button" data-settings-tab="tailnet">局域网管理</button>
+      </div>
+      <div class="onboard-body" id="settingsBody">
+        <div class="empty">正在读取设置…</div>
+      </div>
+      <div class="onboard-body hidden" id="tailnetManageBody">
+        <div class="empty">正在读取 Tailscale 局域网信息…</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="transfer-dock hidden" id="transferDock">
+    <div class="transfer-dock-head" id="transferDockHead">
+      <div class="transfer-dock-title">
+        <span class="transfer-dock-pulse" id="transferDockPulse"></span>
+        <span id="transferDockSummary">传输列表</span>
+      </div>
+      <div class="transfer-dock-actions">
+        <button class="transfer-head-btn" id="transferClearDoneBtn" type="button" title="清空已完成记录">清空</button>
+        <button class="transfer-head-btn" id="transferToggleBtn" type="button" title="收起 / 展开">▾</button>
+        <button class="transfer-head-btn" id="transferCloseBtn" type="button" title="隐藏传输列表">×</button>
+      </div>
+    </div>
+    <div class="transfer-dock-list" id="transferDockList"></div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/code_workspace.js?v=12"></script>
+  <script src="/media_tools.js?v=9"></script>
+  <script src="/topology.js?v=1"></script>
+  <script src="/app.js?v=42"></script>
+  <script>
+    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+  </script>
+</body>
+</html>
