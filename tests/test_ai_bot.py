@@ -91,36 +91,9 @@ class TestAiBot(unittest.TestCase):
         with self.assertRaises(ValueError):
             ai_bot.execute_confirmed_action("run_arbitrary_shell", {}, port=8765)
 
-    def test_zero_config_local_mode_works_without_api_key(self):
-        cfg = {}  # No API key configured
-        with patch.object(
-            ai_bot,
-            "_execute_read_tool",
-            return_value={
-                "devices": [
-                    {
-                        "name": "MacBook Pro",
-                        "online": True,
-                        "tailscale_ip": "100.112.233.111",
-                        "disks": [{"name": "Macintosh HD", "status": "ok", "root_id": "mac_hd", "free_bytes": 100 * 1024**3, "total_bytes": 500 * 1024**3}],
-                    }
-                ]
-            },
-        ):
-            out = ai_bot.run_ai_chat(cfg, [{"role": "user", "content": "查看设备状态"}], None, port=8765)
-        self.assertTrue(out.get("local_mode"))
-        self.assertEqual(out.get("model"), "内置快捷模式")
-        self.assertIn("MacBook Pro", out.get("reply", ""))
-
-        # Create folder in local mode should propose a pending confirmation action
-        out_mkdir = ai_bot.run_ai_chat(
-            cfg,
-            [{"role": "user", "content": "新建文件夹 demo"}],
-            {"root_id": "mac_hd", "current_path": "docs"},
-            port=8765,
-        )
-        self.assertEqual(len(out_mkdir.get("pending_actions") or []), 1)
-        self.assertEqual(out_mkdir["pending_actions"][0]["name"], "create_folder")
+    def test_unconfigured_ai_chat_raises_clear_error(self):
+        with self.assertRaises(ValueError):
+            ai_bot.run_ai_chat({}, [{"role": "user", "content": "你好"}], None, port=8765)
 
 
 if __name__ == "__main__":

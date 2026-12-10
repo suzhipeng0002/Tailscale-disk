@@ -55,7 +55,8 @@
     busy: false,
     attachContext: true,
     config: null,
-    messages: [], // { role: 'user'|'assistant', content, tool_trace?, pending_actions?, model? }
+    pendingPresetId: "",
+    messages: [],
   };
 
   function getUiContext() {
@@ -91,14 +92,19 @@
 
   function updateModelBadge() {
     const el = $("aiDrawerModelBadge");
-    if (!el) return;
-    if (aiState.config?.configured) {
-      el.textContent = aiState.config.model || "已配置";
-      el.className = "badge badge-ok";
-    } else {
-      el.textContent = "内置快捷模式";
-      el.className = "badge badge-info";
+    const configured = Boolean(aiState.config?.configured);
+    if (el) {
+      if (configured) {
+        el.textContent = aiState.config.model || "已配置";
+        el.className = "badge badge-ok";
+      } else {
+        el.textContent = "未配置";
+        el.className = "badge badge-off";
+      }
     }
+    $("aiContextBar")?.classList.toggle("hidden", !configured);
+    $("aiComposer")?.classList.toggle("hidden", !configured);
+    $("aiDrawerClearBtn")?.classList.toggle("hidden", !configured || !aiState.messages.length);
   }
 
   async function fetchAiConfig(silent = true) {
@@ -218,6 +224,12 @@
       });
     });
 
+    if (aiState.pendingPresetId) {
+      const targetPreset = body.querySelector(`[data-ai-preset="${CSS.escape(aiState.pendingPresetId)}"]`);
+      aiState.pendingPresetId = "";
+      if (targetPreset) targetPreset.click();
+    }
+
     const collectPayload = (clearKey = false) => ({
       provider: $("aiCfgProvider")?.value || "openai",
       base_url: ($("aiCfgBaseUrl")?.value || "").trim(),
@@ -301,25 +313,93 @@
   function renderMessages() {
     const list = $("aiChatList");
     if (!list) return;
+    updateModelBadge();
+
+    if (!aiState.config || !aiState.config.configured) {
+      const presets = (aiState.config && aiState.config.presets) || [
+        { id: "openai", label: "OpenAI" },
+        { id: "deepseek", label: "DeepSeek" },
+        { id: "gemini", label: "Google Gemini" },
+        { id: "ollama", label: "本地 Ollama" },
+      ];
+      const providerChips = presets
+        .filter((p) => p.id !== "custom")
+        .map(
+          (p) =>
+            `<button class="ai-setup-provider" type="button" data-ai-setup-preset="${escapeHtml(p.id)}">${escapeHtml(p.label)}</button>`
+        )
+        .join("");
+
+      list.innerHTML = `
+        <div class="ai-setup-view">
+          <div class="ai-setup-hero">
+            <div class="ai-empty-icon">✦</div>
+            <div class="ai-setup-title">启用内置 AI 助手</div>
+            <div class="ai-setup-sub">接入你的大模型 API 或本地 Ollama，即可在网盘内直接完成跨设备文件检索、代码与文档解读，以及安全确认后的文件整理。</div>
+          </div>
+
+          <div class="ai-setup-features">
+            <div class="ai-setup-feat">
+              <span class="ai-setup-feat-dot is-blue"></span>
+              <div>
+                <strong>全网文件与节点洞察</strong>
+                <span>自动读取在线节点、磁盘容量、目录结构与文本/代码内容</span>
+              </div>
+            </div>
+            <div class="ai-setup-feat">
+              <span class="ai-setup-feat-dot is-green"></span>
+              <div>
+                <strong>安全可控的操作确认</strong>
+                <span>创建、写入、重命名、清缓存与节点启停均需你手动点击确认</span>
+              </div>
+            </div>
+            <div class="ai-setup-feat">
+              <span class="ai-setup-feat-dot is-purple"></span>
+              <div>
+                <strong>隐私仅存本机</strong>
+                <span>API Key 仅保存在本机配置文件，不上传云端或仓库</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ai-setup-providers-wrap">
+            <div class="ai-setup-providers-label">选择模型快速开始</div>
+            <div class="ai-setup-providers">${providerChips}</div>
+          </div>
+
+          <button class="btn btn-primary ai-setup-cta" id="aiEmptyGoConfigBtn" type="button">前往配置 API</button>
+        </div>
+      `;
+
+      $("aiEmptyGoConfigBtn")?.addEventListener("click", () => {
+        window.TailscaleDiskApp?.openSettingsModal?.("ai");
+      });
+      list.querySelectorAll("[data-ai-setup-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          aiState.pendingPresetId = btn.getAttribute("data-ai-setup-preset") || "";
+          window.TailscaleDiskApp?.openSettingsModal?.("ai");
+        });
+      });
+      return;
+    }
 
     if (!aiState.messages.length) {
-      const unconfiguredBanner =
-        aiState.config && !aiState.config.configured
-          ? `<div class="ai-local-mode-card">
-               <div>当前为 <strong>内置快捷模式</strong>（免配置可用：查设备、列目录、搜文件、清缓存、新建目录）。接入模型后可解锁自由对话与文档总结。</div>
-               <button class="btn btn-secondary btn-sm" id="aiEmptyGoConfigBtn" type="button">配置大模型</button>
-             </div>`
-          : "";
       list.innerHTML = `
         <div class="ai-empty-state">
           <div class="ai-empty-icon">✦</div>
-          <div class="ai-empty-title">Tailscale Disk AI 助手</div>
-          <div class="ai-empty-sub">跨设备搜索文件、查看节点与磁盘状态、快速管理缓存与目录；直接点击下方快捷指令即可使用。</div>
-          ${unconfiguredBanner}
+          <div class="ai-empty-title">有什么我可以帮你的？</div>
+          <div class="ai-empty-sub">已连接 <strong>${escapeHtml(aiState.config.model || "AI 模型")}</strong>，支持自动读取当前浏览的设备、目录与打开的文件。</div>
+          <div class="ai-quick-prompts">
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="查看所有节点的在线状态和剩余磁盘空间">查看所有节点的在线状态和剩余空间</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="分析当前目录下的文件结构并简要说明">分析当前目录下的文件结构</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="总结一下我当前打开的文件的核心内容">总结当前打开的文件内容</button>
+          </div>
         </div>
       `;
-      $("aiEmptyGoConfigBtn")?.addEventListener("click", () => {
-        window.TailscaleDiskApp?.openSettingsModal?.("ai");
+      list.querySelectorAll("[data-ai-prompt]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          sendMessage(btn.getAttribute("data-ai-prompt") || "");
+        });
       });
       return;
     }
@@ -442,6 +522,11 @@
     const text = String(rawText || "").trim();
     if (!text || aiState.busy) return;
     if (!aiState.config) await fetchAiConfig(true);
+    if (!aiState.config || !aiState.config.configured) {
+      showToast("请先配置 AI 模型 API");
+      window.TailscaleDiskApp?.openSettingsModal?.("ai");
+      return;
+    }
 
     aiState.messages.push({ role: "user", content: text });
     aiState.busy = true;
@@ -539,25 +624,6 @@
     });
     $("aiSendBtn")?.addEventListener("click", () => {
       sendMessage($("aiChatInput")?.value || "");
-    });
-
-    const shortcutBar = $("aiShortcutBar");
-    shortcutBar?.querySelectorAll("[data-ai-run]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const cmd = btn.getAttribute("data-ai-run") || "";
-        if (cmd) sendMessage(cmd);
-      });
-    });
-    shortcutBar?.querySelectorAll("[data-ai-prefill]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const prefix = btn.getAttribute("data-ai-prefill") || "";
-        const inp = $("aiChatInput");
-        if (!inp) return;
-        inp.value = prefix;
-        inp.focus();
-        inp.setSelectionRange(prefix.length, prefix.length);
-        inp.dispatchEvent(new Event("input"));
-      });
     });
 
     document.addEventListener("keydown", (e) => {

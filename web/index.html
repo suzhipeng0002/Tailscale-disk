@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/style.css?v=26">
+  <link rel="stylesheet" href="/style.css?v=27">
 </head>
 <body>
   <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
@@ -589,7 +589,7 @@
         <div>
           <div class="ai-drawer-title">
             <span>AI 助手</span>
-            <span class="badge badge-info" id="aiDrawerModelBadge">内置快捷模式</span>
+            <span class="badge badge-off" id="aiDrawerModelBadge">未配置</span>
           </div>
         </div>
       </div>
@@ -600,7 +600,7 @@
       </div>
     </div>
 
-    <div class="ai-context-bar">
+    <div class="ai-context-bar" id="aiContextBar">
       <label class="ai-ctx-toggle">
         <input type="checkbox" id="aiAttachCtxChk" checked>
         <span>附带上下文</span>
@@ -610,21 +610,8 @@
 
     <div class="ai-chat-list" id="aiChatList"></div>
 
-    <div class="ai-shortcut-bar" id="aiShortcutBar" aria-label="快捷指令">
-      <button class="ai-sc-btn" type="button" data-ai-run="查看设备状态">设备状态</button>
-      <button class="ai-sc-btn" type="button" data-ai-run="列出当前目录">当前目录</button>
-      <button class="ai-sc-btn is-prefill" type="button" data-ai-prefill="搜索 ">搜索文件…</button>
-      <button class="ai-sc-btn is-prefill" type="button" data-ai-prefill="新建文件夹 ">新建文件夹…</button>
-      <button class="ai-sc-btn" type="button" data-ai-run="检查缓存">检查缓存</button>
-      <button class="ai-sc-btn" type="button" data-ai-run="清理缓存">清理缓存</button>
-      <button class="ai-sc-btn is-prefill" type="button" data-ai-prefill="启动 ">启动节点…</button>
-      <button class="ai-sc-btn is-prefill" type="button" data-ai-prefill="停止 ">停止节点…</button>
-      <button class="ai-sc-btn" type="button" data-ai-run="查看当前文件">当前文件</button>
-      <button class="ai-sc-btn" type="button" data-ai-run="帮助">帮助</button>
-    </div>
-
-    <div class="ai-composer">
-      <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="输入指令或提问…（Enter 发送）"></textarea>
+    <div class="ai-composer" id="aiComposer">
+      <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="输入问题…（Enter 发送）"></textarea>
       <button class="btn btn-primary btn-sm ai-send-btn" id="aiSendBtn" type="button">发送</button>
     </div>
   </aside>
@@ -635,7 +622,7 @@
   <script src="/media_tools.js?v=9"></script>
   <script src="/topology.js?v=1"></script>
   <script src="/app.js?v=44"></script>
-  <script src="/ai_bot.js?v=3"></script>
+  <script src="/ai_bot.js?v=4"></script>
   <script>
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
