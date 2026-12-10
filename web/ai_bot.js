@@ -96,8 +96,8 @@
       el.textContent = aiState.config.model || "已配置";
       el.className = "badge badge-ok";
     } else {
-      el.textContent = "未配置模型";
-      el.className = "badge badge-warn";
+      el.textContent = "内置快捷模式";
+      el.className = "badge badge-info";
     }
   }
 
@@ -305,22 +305,22 @@
     if (!aiState.messages.length) {
       const unconfiguredBanner =
         aiState.config && !aiState.config.configured
-          ? `<div class="ai-unconfigured-card">
-               <div>尚未配置 AI 模型，填写 OpenAI / DeepSeek / Gemini 或本地 Ollama 后即可开始对话。</div>
-               <button class="btn btn-primary btn-sm" id="aiEmptyGoConfigBtn" type="button">立即配置模型</button>
+          ? `<div class="ai-local-mode-card">
+               <div>当前为 <strong>内置快捷模式</strong>（免配置可用：查设备、列目录、搜文件、清缓存、新建目录）。接入模型后可解锁自由对话与文档总结。</div>
+               <button class="btn btn-secondary btn-sm" id="aiEmptyGoConfigBtn" type="button">配置大模型</button>
              </div>`
           : "";
       list.innerHTML = `
         <div class="ai-empty-state">
           <div class="ai-empty-icon">✦</div>
           <div class="ai-empty-title">Tailscale Disk AI 助手</div>
-          <div class="ai-empty-sub">跨设备搜索文件、阅读与总结代码文档、查看节点与磁盘状态，或在你的确认下帮你整理文件。</div>
+          <div class="ai-empty-sub">跨设备搜索文件、查看节点与磁盘状态、快速管理缓存与目录，配置模型后支持深度代码与文档分析。</div>
           ${unconfiguredBanner}
           <div class="ai-quick-prompts">
             <button class="ai-prompt-chip" type="button" data-ai-prompt="查看当前所有节点的在线状态和磁盘剩余空间">查看所有节点状态与剩余空间</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="列出当前目录下的主要文件并简要说明结构">列出当前目录并分析结构</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="帮我检查一下本机转码和预览缓存占用了多少空间">检查本机缓存占用</button>
-            <button class="ai-prompt-chip" type="button" data-ai-prompt="总结一下我当前打开的文件的核心内容">总结当前打开的文件</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="列出当前目录">列出当前目录下的文件</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="检查本机缓存占用">检查本机缓存占用</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="帮助">查看免配置快捷指令清单</button>
           </div>
         </div>
       `;
@@ -453,18 +453,14 @@
     const text = String(rawText || "").trim();
     if (!text || aiState.busy) return;
     if (!aiState.config) await fetchAiConfig(true);
-    if (aiState.config && !aiState.config.configured) {
-      showToast("请先配置 AI 模型与 API Key");
-      window.TailscaleDiskApp?.openSettingsModal?.("ai");
-      return;
-    }
 
     aiState.messages.push({ role: "user", content: text });
     aiState.busy = true;
     const input = $("aiChatInput");
     if (input) {
       input.value = "";
-      input.style.height = "auto";
+      input.style.height = "38px";
+      input.style.overflowY = "hidden";
     }
     if ($("aiSendBtn")) $("aiSendBtn").disabled = true;
     renderMessages();
@@ -541,8 +537,10 @@
 
     const input = $("aiChatInput");
     input?.addEventListener("input", () => {
-      input.style.height = "auto";
-      input.style.height = `${Math.min(130, input.scrollHeight)}px`;
+      input.style.height = "38px";
+      const nextH = Math.min(130, Math.max(38, input.scrollHeight));
+      input.style.height = `${nextH}px`;
+      input.style.overflowY = input.scrollHeight > 130 ? "auto" : "hidden";
     });
     input?.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {

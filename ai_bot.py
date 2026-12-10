@@ -10,6 +10,7 @@ Supports:
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -812,6 +813,246 @@ def test_ai_connection(config: dict[str, Any], override: dict[str, Any] | None =
     }
 
 
+def _fmt_size_human(num: Any) -> str:
+    if num is None:
+        return "-"
+    try:
+        n = float(num)
+    except Exception:
+        return "-"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+        n /= 1024.0
+    return f"{n:.1f} TB"
+
+
+def _run_local_fallback_chat(
+    history: list[dict[str, Any]],
+    ui_context: dict[str, Any] | None,
+    port: int,
+    allow_write: bool,
+) -> dict[str, Any]:
+    """Built-in zero-config command assistant when no LLM API key is configured."""
+    last_user = ""
+    for item in reversed(history or []):
+        if item.get("role") == "user" and str(item.get("content") or "").strip():
+            last_user = str(item["content"]).strip()
+            break
+    low = last_user.lower()
+    ctx = ui_context if isinstance(ui_context, dict) else {}
+    cur_root = str(ctx.get("root_id") or "").strip()
+    cur_path = str(ctx.get("current_path") or "").strip()
+
+    tool_trace: list[dict[str, Any]] = []
+    pending_actions: list[dict[str, Any]] = []
+
+    def trace_read(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            out = _execute_read_tool(name, args, port)
+            tool_trace.append({"name": name, "arguments": args, "ok": "error" not in out})
+            return out
+        except Exception as exc:
+            tool_trace.append({"name": name, "arguments": args, "ok": False})
+            return {"error": str(exc)}
+
+    def ensure_root() -> str:
+        if cur_root:
+            return cur_root
+        ov = trace_read("list_devices", {})
+        for d in ov.get("devices") or []:
+            if not d.get("online"):
+                continue
+            for dk in d.get("disks") or []:
+                if dk.get("status") == "ok" and dk.get("root_id"):
+                    return str(dk["root_id"])
+        return ""
+
+    # 1. Clear cache (requires confirmation)
+    if any(k in low for k in ("清理缓存", "清空缓存", "清缓存", "/clean", "clear cache")):
+        if not allow_write:
+            return {
+                "reply": "当前已关闭写操作权限，无法发起清理缓存操作。",
+                "tool_trace": tool_trace,
+                "pending_actions": [],
+                "model": "内置快捷模式",
+                "local_mode": True,
+            }
+        title, summary, risk = _describe_pending_action("clear_cache", {})
+        pending_actions.append(
+            {"id": f"local_{uuid.uuid4().hex[:8]}", "name": "clear_cache", "title": title, "summary": summary, "risk": risk, "arguments": {}}
+        )
+        return {
+            "reply": "已为你准备好清理本机缓存的操作，请确认后执行：",
+            "tool_trace": tool_trace,
+            "pending_actions": pending_actions,
+            "model": "内置快捷模式",
+            "local_mode": True,
+        }
+
+    # 2. Create folder (requires confirmation)
+    m_mkdir = re.match(r"^(?:/mkdir|新建文件夹|创建文件夹|新建目录|创建目录)\s+(.+)$", last_user, re.IGNORECASE)
+    if m_mkdir:
+        folder_name = m_mkdir.group(1).strip().strip("「」\"'")
+        rid = ensure_root()
+        if not rid:
+            return {"reply": "未找到可用的在线磁盘，请先在左侧选择一个存储设备。", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        args = {"root_id": rid, "path": cur_path, "name": folder_name}
+        title, summary, risk = _describe_pending_action("create_folder", args)
+        pending_actions.append(
+            {"id": f"local_{uuid.uuid4().hex[:8]}", "name": "create_folder", "title": title, "summary": summary, "risk": risk, "arguments": args}
+        )
+        return {
+            "reply": f"将在 `{rid}` 的 `{cur_path or '/'}` 下新建文件夹 **{folder_name}**，请点击下方按钮确认：",
+            "tool_trace": tool_trace,
+            "pending_actions": pending_actions,
+            "model": "内置快捷模式",
+            "local_mode": True,
+        }
+
+    # 3. Cache stats
+    if any(k in low for k in ("缓存", "/cache", "cache")):
+        st = trace_read("get_cache_stats", {})
+        if "error" in st:
+            return {"reply": f"查询缓存失败：{st['error']}", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        total_b = _fmt_size_human(st.get("total_bytes", 0))
+        max_b = _fmt_size_human(st.get("max_bytes", 0))
+        vid_b = _fmt_size_human(st.get("video_bytes", 0))
+        th_b = _fmt_size_human(st.get("thumb_bytes", 0))
+        doc_b = _fmt_size_human(st.get("doc_bytes", 0))
+        reply = (
+            f"### 本机转码与预览缓存\n"
+            f"- 总占用：**{total_b}** / 上限 {max_b}\n"
+            f"- 视频转码缓存：{vid_b}\n"
+            f"- 缩略图缓存：{th_b}\n"
+            f"- 文档预览缓存：{doc_b}\n\n"
+            f"如需清理，直接发送 `清理缓存` 即可。"
+        )
+        return {"reply": reply, "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+
+    # 4. Start/Stop remote node service (requires confirmation)
+    m_svc = re.match(r"^(启动|停止|开启|关闭)\s*(.+?)(?:服务|节点)?$", last_user)
+    if m_svc and any(k in last_user for k in ("服务", "节点")) or re.match(r"^/(start|stop)\s+(.+)$", low):
+        if low.startswith("/start") or low.startswith("/stop"):
+            act = "start" if low.startswith("/start") else "stop"
+            target_kw = last_user.split(None, 1)[1].strip()
+        else:
+            act = "start" if m_svc.group(1) in ("启动", "开启") else "stop"
+            target_kw = m_svc.group(2).strip()
+        ov = trace_read("list_devices", {})
+        matched = None
+        for d in ov.get("devices") or []:
+            if target_kw.lower() in str(d.get("name") or "").lower() or target_kw == str(d.get("tailscale_ip") or ""):
+                matched = d
+                break
+        if matched and matched.get("tailscale_ip"):
+            args = {"tailscale_ip": matched["tailscale_ip"], "action": act, "name": matched.get("name") or matched["tailscale_ip"], "ssh_user": "root"}
+            title, summary, risk = _describe_pending_action("control_node_service", args)
+            pending_actions.append(
+                {"id": f"local_{uuid.uuid4().hex[:8]}", "name": "control_node_service", "title": title, "summary": summary, "risk": risk, "arguments": args}
+            )
+            return {
+                "reply": "已匹配目标节点，请核对后确认执行：",
+                "tool_trace": tool_trace,
+                "pending_actions": pending_actions,
+                "model": "内置快捷模式",
+                "local_mode": True,
+            }
+
+    # 5. Search files
+    m_search = re.match(r"^(?:/find|/search|搜索|搜一下|查找|找一下|找文件|找)\s+(.+)$", last_user, re.IGNORECASE)
+    if m_search:
+        kw = m_search.group(1).strip().strip("「」\"'")
+        rid = ensure_root()
+        if not rid:
+            return {"reply": "当前没有可用的在线磁盘。", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        out = trace_read("search_files", {"root_id": rid, "query": kw})
+        if "error" in out:
+            return {"reply": f"搜索失败：{out['error']}", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        items = out.get("items") or []
+        if not items:
+            return {"reply": f"在 `{rid}` 中未找到包含 **{kw}** 的文件或目录。", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        lines = [f"### 在 `{rid}` 中搜索「{kw}」（共 {out.get('total', len(items))} 项）"]
+        for it in items[:15]:
+            tag = "📁" if it.get("is_dir") else "📄"
+            size_str = "" if it.get("is_dir") else f"（{_fmt_size_human(it.get('size'))}）"
+            lines.append(f"- {tag} `{it.get('path')}`{size_str}")
+        if len(items) > 15:
+            lines.append(f"\n…其余 {len(items) - 15} 项已省略。")
+        return {"reply": "\n".join(lines), "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+
+    # 6. List current directory
+    if any(k in low for k in ("当前目录", "列出目录", "列出当前", "目录结构", "有什么文件", "/ls", "ls")):
+        rid = ensure_root()
+        if not rid:
+            return {"reply": "当前没有可用的在线磁盘，请先在左侧选择一个磁盘。", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        out = trace_read("list_directory", {"root_id": rid, "path": cur_path})
+        if "error" in out:
+            return {"reply": f"读取目录失败：{out['error']}", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        items = out.get("items") or []
+        dirs = [i for i in items if i.get("is_dir")]
+        files = [i for i in items if not i.get("is_dir")]
+        lines = [f"### 目录 `{rid}:{cur_path or '/'}`（{len(dirs)} 个文件夹 · {len(files)} 个文件）"]
+        for it in (dirs + files)[:20]:
+            tag = "📁" if it.get("is_dir") else "📄"
+            size_str = "" if it.get("is_dir") else f" · {_fmt_size_human(it.get('size'))}"
+            lines.append(f"- {tag} **{it.get('name')}**{size_str}")
+        if len(items) > 20:
+            lines.append(f"\n…共 {out.get('total', len(items))} 项，仅展示前 20 项。")
+        return {"reply": "\n".join(lines), "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+
+    # 7. Active file quick overview
+    if any(k in low for k in ("当前文件", "打开的文件", "总结", "分析文件")):
+        fpath = str(ctx.get("active_file_path") or "").strip()
+        snippet = str(ctx.get("active_file_snippet") or "")
+        if fpath and snippet:
+            line_cnt = len(snippet.splitlines())
+            preview = "\n".join(snippet.splitlines()[:12])
+            reply = (
+                f"### 当前打开文件：`{fpath}`\n"
+                f"- 已读取预览：{line_cnt} 行 · {len(snippet)} 字符\n\n"
+                f"```\n{preview}\n```\n\n"
+                f"提示：当前为**免配置快捷模式**，如需深度代码分析与语义总结，请点右上角「配置」接入任意大模型（或本地 Ollama）。"
+            )
+            return {"reply": reply, "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+
+    # 8. Devices / Disks / Status
+    if any(k in low for k in ("设备", "节点", "磁盘", "空间", "状态", "在线", "/status", "status")):
+        ov = trace_read("list_devices", {})
+        if "error" in ov:
+            return {"reply": f"查询设备状态失败：{ov['error']}", "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+        devices = ov.get("devices") or []
+        lines = [f"### 全网设备与磁盘状态（共 {len(devices)} 台）"]
+        for d in devices:
+            st = "🟢 在线" if d.get("online") else "⚪ 离线"
+            lines.append(f"- **{d.get('name')}**（{st} · `{d.get('tailscale_ip') or '-'}`）")
+            for dk in d.get("disks") or []:
+                if dk.get("status") == "ok":
+                    lines.append(
+                        f"  - 磁盘 `{dk.get('name')}`：可用 **{_fmt_size_human(dk.get('free_bytes'))}** / 总计 {_fmt_size_human(dk.get('total_bytes'))}"
+                    )
+        return {"reply": "\n".join(lines), "tool_trace": tool_trace, "pending_actions": [], "model": "内置快捷模式", "local_mode": True}
+
+    # 9. Default help guide
+    help_text = (
+        "当前运行在 **内置快捷模式（免配置 API Key）**，可以直接发送以下常用指令：\n"
+        "- **查状态**：`查看设备状态` / `/status`\n"
+        "- **看目录**：`列出当前目录` / `/ls`\n"
+        "- **搜文件**：`搜索 关键词` / `/find 关键词`\n"
+        "- **管缓存**：`检查缓存` / `清理缓存`\n"
+        "- **建目录**：`新建文件夹 名称`（会弹出确认卡片）\n"
+        "- **控节点**：`启动 上海服务` / `停止 上海服务`\n\n"
+        "如需自由自然语言对话、代码解读与文档总结，点击右上角 **「配置」** 填入 OpenAI / DeepSeek / Gemini 或本地 Ollama 即可。"
+    )
+    return {
+        "reply": help_text,
+        "tool_trace": tool_trace,
+        "pending_actions": [],
+        "model": "内置快捷模式",
+        "local_mode": True,
+    }
+
+
 def run_ai_chat(
     config: dict[str, Any],
     history: list[dict[str, Any]],
@@ -820,7 +1061,7 @@ def run_ai_chat(
 ) -> dict[str, Any]:
     cfg = get_ai_config(config)
     if not is_ai_configured(cfg):
-        raise ValueError("尚未配置 AI 模型，请先前往「系统设置 → AI 助手」填写模型与 API Key。")
+        return _run_local_fallback_chat(history, ui_context, port=port, allow_write=cfg["allow_write_actions"])
 
     system_text = _build_system_prompt(cfg, ui_context)
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_text}]

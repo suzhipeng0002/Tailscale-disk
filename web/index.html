@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/style.css?v=24">
+  <link rel="stylesheet" href="/style.css?v=25">
 </head>
 <body>
   <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
@@ -589,7 +589,7 @@
         <div>
           <div class="ai-drawer-title">
             <span>AI 助手</span>
-            <span class="badge badge-warn" id="aiDrawerModelBadge">未配置模型</span>
+            <span class="badge badge-info" id="aiDrawerModelBadge">内置快捷模式</span>
           </div>
         </div>
       </div>
@@ -611,7 +611,7 @@
     <div class="ai-chat-list" id="aiChatList"></div>
 
     <div class="ai-composer">
-      <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="问我任何关于网盘、文件或节点的问题… (Enter 发送，Shift+Enter 换行)"></textarea>
+      <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="输入指令或提问…（Enter 发送）"></textarea>
       <button class="btn btn-primary btn-sm ai-send-btn" id="aiSendBtn" type="button">发送</button>
     </div>
   </aside>
@@ -622,7 +622,7 @@
   <script src="/media_tools.js?v=9"></script>
   <script src="/topology.js?v=1"></script>
   <script src="/app.js?v=44"></script>
-  <script src="/ai_bot.js?v=1"></script>
+  <script src="/ai_bot.js?v=2"></script>
   <script>
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});

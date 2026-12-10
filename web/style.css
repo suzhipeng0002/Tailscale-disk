@@ -5145,6 +5145,21 @@ body.no-scroll {
   max-width: 320px;
 }
 
+.ai-local-mode-card {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(59, 130, 246, 0.08);
+  border: 1px solid rgba(96, 165, 250, 0.25);
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
 .ai-unconfigured-card {
   width: 100%;
   padding: 11px 12px;
@@ -5385,18 +5400,28 @@ body.no-scroll {
 
 .ai-chat-input {
   flex: 1;
-  min-height: 36px;
+  box-sizing: border-box;
+  height: 38px;
+  min-height: 38px;
   max-height: 130px;
-  padding: 8px 11px;
+  padding: 9px 12px;
   border-radius: 10px;
   border: 1px solid rgba(148, 163, 184, 0.22);
   background: rgba(2, 6, 23, 0.72);
   color: #f8fafc;
   font-size: 13px;
   font-family: inherit;
-  line-height: 1.45;
+  line-height: 20px;
   resize: none;
+  overflow-y: hidden;
   outline: none;
+}
+
+.ai-chat-input::placeholder {
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ai-chat-input:focus {
@@ -5404,7 +5429,7 @@ body.no-scroll {
 }
 
 .ai-send-btn {
-  height: 36px;
+  height: 38px;
   padding: 0 14px;
   flex-shrink: 0;
 }
