@@ -562,11 +562,24 @@
                </div>`
             : "";
 
+        const uiCmdsHtml =
+          msg.ui_commands && msg.ui_commands.length
+            ? `<div class="ai-tool-trace" style="margin-top:8px;margin-bottom:0;">
+                 ${msg.ui_commands
+                   .map(
+                     (c, cIdx) =>
+                       `<button class="btn btn-secondary btn-sm" type="button" data-ai-uicmd="${msgIdx}:${cIdx}">打开 ${escapeHtml(c.item?.name || c.path || c.root_id)}</button>`
+                   )
+                   .join("")}
+               </div>`
+            : "";
+
         return `
           <div class="ai-msg is-assistant">
             <div class="ai-bubble">
               ${traceHtml}
               <div class="ai-md">${renderMarkdown(msg.content)}</div>
+              ${uiCmdsHtml}
               ${actionsHtml}
             </div>
           </div>`;
@@ -580,6 +593,13 @@
     list.innerHTML = html + typingHtml;
     list.scrollTop = list.scrollHeight;
 
+    list.querySelectorAll("[data-ai-uicmd]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [mIdx, cIdx] = (btn.getAttribute("data-ai-uicmd") || "").split(":").map(Number);
+        const cmd = aiState.messages[mIdx]?.ui_commands?.[cIdx];
+        if (cmd) window.TailscaleDiskApp?.openFromAi?.(cmd);
+      });
+    });
     list.querySelectorAll("[data-ai-exec]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const [mIdx, aIdx] = (btn.getAttribute("data-ai-exec") || "").split(":").map(Number);
@@ -676,13 +696,18 @@
       });
       const out = await res.json();
       if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+      const uiCommands = out.ui_commands || [];
       aiState.messages.push({
         role: "assistant",
         content: out.reply || "",
         tool_trace: out.tool_trace || [],
         pending_actions: out.pending_actions || [],
+        ui_commands: uiCommands,
         model: out.model || "",
       });
+      for (const cmd of uiCommands) {
+        window.TailscaleDiskApp?.openFromAi?.(cmd);
+      }
     } catch (err) {
       aiState.messages.push({
         role: "assistant",

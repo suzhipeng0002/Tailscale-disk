@@ -2910,6 +2910,55 @@
         loadFiles();
       }
     },
+    async openFromAi(cmd) {
+      if (!cmd || !cmd.root_id) return;
+      const rootId = String(cmd.root_id);
+      const relPath = String(cmd.path || "").replace(/^\/+/, "");
+      const mode = String(cmd.mode || "auto");
+      const item = cmd.item || { name: relPath.split("/").pop() || rootId, path: relPath, is_dir: !relPath };
+      const isDir = Boolean(item.is_dir);
+
+      // Ensure file browser is visible (leave topology / device-manage view)
+      if (state.selectedDeviceId === "__topology__" || state.selectedDeviceId === "__devices_manage__") {
+        const ownerDev = (state.overviewData?.devices || []).find((d) =>
+          (d.disks || []).some((dk) => dk.root_id === rootId)
+        );
+        state.selectedDeviceId = ownerDev ? ownerDev.id : "__all__";
+        if (state.overviewData) renderOverview(state.overviewData);
+      }
+
+      if (mode === "ide") {
+        state.currentRoot = rootId;
+        await openEmbeddedIde(relPath, isDir);
+        return;
+      }
+
+      if (isDir || mode === "folder") {
+        const targetDir = isDir
+          ? relPath
+          : relPath.includes("/")
+          ? relPath.slice(0, relPath.lastIndexOf("/"))
+          : "";
+        selectRootAndLoad(rootId, targetDir);
+        $("fileBrowserPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+
+      const parentDir = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
+      if (state.currentRoot !== rootId || state.currentPath !== parentDir) {
+        selectRootAndLoad(rootId, parentDir);
+      }
+      if (item.category === "video") {
+        openVideoItem(item);
+      } else if (isEditableText(item)) {
+        openTextItem(item);
+      } else if (isViewableDocOrMedia(item)) {
+        openDocItem(item);
+      } else {
+        const dlUrl = `/api/download?root=${encodeURIComponent(rootId)}&path=${encodeURIComponent(relPath)}`;
+        startDownloadWithProgress(dlUrl, item.name || relPath.split("/").pop() || "download", item.size || 0);
+      }
+    },
   };
 
   fetchOverview(false);

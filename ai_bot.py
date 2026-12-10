@@ -65,6 +65,7 @@ READ_TOOL_NAMES = frozenset(
         "search_files",
         "grep_code",
         "read_file_content",
+        "open_in_ui",
         "git_status",
         "git_diff",
         "analyze_storage",
@@ -149,6 +150,23 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "start_line": {"type": "integer", "description": "起始行号（从 1 开始），默认 1"},
                 "end_line": {"type": "integer", "description": "结束行号（含），0 表示读到末尾或字符上限"},
                 "max_chars": {"type": "integer", "description": "最大读取字符数，默认 12000，上限 30000"},
+            },
+            "required": ["root_id", "path"],
+        },
+    },
+    {
+        "name": "open_in_ui",
+        "description": "在网盘界面中直接为用户打开指定文件（自动调用视频播放器、图片/PDF/文档预览器或代码编辑器）或跳转到指定文件夹。当用户说「打开某文件/视频/图片/目录」时优先调用此工具。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "root_id": {"type": "string", "description": "磁盘 root_id"},
+                "path": {"type": "string", "description": "文件或文件夹相对路径，根目录为空字符串"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["auto", "folder", "ide"],
+                    "description": "auto 自动打开文件或目录（默认），folder 跳转到目录，ide 在内置代码工作区打开",
+                },
             },
             "required": ["root_id", "path"],
         },
@@ -648,6 +666,63 @@ def _execute_read_tool(name: str, args: dict[str, Any], port: int) -> dict[str, 
             "end_line": slice_end,
             "truncated": truncated,
             "content": numbered[:max_chars],
+        }
+
+    if name == "open_in_ui":
+        root_id = str(args.get("root_id") or "").strip()
+        rel_path = str(args.get("path") or "").strip().strip("/")
+        mode = str(args.get("mode") or "auto").strip().lower()
+        if mode not in ("auto", "folder", "ide"):
+            mode = "auto"
+        if not root_id:
+            return {"error": "缺少参数 root_id"}
+        if not rel_path:
+            cmd = {
+                "action": "open_in_ui",
+                "root_id": root_id,
+                "path": "",
+                "mode": "folder" if mode == "auto" else mode,
+                "item": {"name": root_id, "path": "", "is_dir": True, "category": "dir"},
+            }
+            return {"ok": True, "opened": True, "ui_command": cmd, "message": f"已在界面中打开 {root_id} 根目录"}
+
+        parent = posixpath.dirname(rel_path)
+        fname = posixpath.basename(rel_path)
+        try:
+            listing = _local_api_json(
+                port,
+                "GET",
+                "/api/files",
+                query={"root": root_id, "path": parent, "show_hidden": "1"},
+            )
+            matched = next(
+                (it for it in (listing.get("items") or []) if it.get("path") == rel_path or it.get("name") == fname),
+                None,
+            )
+        except Exception:
+            matched = None
+
+        if not matched:
+            # Maybe rel_path itself is a directory we can list directly
+            try:
+                _local_api_json(port, "GET", "/api/files", query={"root": root_id, "path": rel_path, "show_hidden": "1"})
+                matched = {"name": fname, "path": rel_path, "is_dir": True, "category": "dir"}
+            except Exception:
+                return {"error": f"未找到路径 {root_id}:{rel_path}"}
+
+        cmd = {
+            "action": "open_in_ui",
+            "root_id": root_id,
+            "path": rel_path,
+            "mode": mode,
+            "item": matched,
+        }
+        kind_label = "文件夹" if matched.get("is_dir") else "文件"
+        return {
+            "ok": True,
+            "opened": True,
+            "ui_command": cmd,
+            "message": f"已触发网盘界面打开{kind_label}：{matched.get('name') or fname}",
         }
 
     if name == "git_status":
@@ -1166,7 +1241,7 @@ def _call_gemini_native(
 def _build_system_prompt(cfg: dict[str, Any], ui_context: dict[str, Any] | None) -> str:
     lines = [
         "你是 Tailscale Disk 内置的高级编程与私人网盘 AI 助手（Coding & File Agent）。请默认使用简洁、清晰的中文回答。",
-        "【只读调研能力（自动执行）】你可以直接调用 list_devices、list_directory、search_files、grep_code（按代码内容/正则搜索）、read_file_content（支持 start_line/end_line 分段读大文件并返回行号）、git_status、git_diff、analyze_storage（目录体积与大文件分析）和 get_cache_stats。",
+        "【只读调研与界面联动能力（自动执行）】你可以直接调用 list_devices、list_directory、search_files、grep_code（按代码内容/正则搜索）、read_file_content（支持 start_line/end_line 分段读大文件并返回行号）、open_in_ui（在网盘界面中直接为用户打开视频/图片/文档/代码文件或跳转目录）、git_status、git_diff、analyze_storage（目录体积与大文件分析）和 get_cache_stats。",
     ]
     if cfg.get("allow_write_actions"):
         lines.append(
@@ -1256,6 +1331,7 @@ def run_ai_chat(
 
     tool_trace: list[dict[str, Any]] = []
     pending_actions: list[dict[str, Any]] = []
+    ui_commands: list[dict[str, Any]] = []
 
     for _step in range(10):
         if cfg["provider"] == "gemini":
@@ -1271,6 +1347,7 @@ def run_ai_chat(
                 "reply": reply_text or "（模型未返回文本内容）",
                 "tool_trace": tool_trace,
                 "pending_actions": pending_actions,
+                "ui_commands": ui_commands,
                 "model": cfg["model"],
             }
 
@@ -1300,6 +1377,8 @@ def run_ai_chat(
                 try:
                     tool_out = _execute_read_tool(tc["name"], tc["arguments"], port)
                     ok = "error" not in tool_out
+                    if isinstance(tool_out, dict) and isinstance(tool_out.get("ui_command"), dict):
+                        ui_commands.append(tool_out["ui_command"])
                 except Exception as exc:
                     tool_out = {"error": str(exc)}
                     ok = False
@@ -1346,6 +1425,7 @@ def run_ai_chat(
                 "reply": fallback_msg,
                 "tool_trace": tool_trace,
                 "pending_actions": pending_actions,
+                "ui_commands": ui_commands,
                 "model": cfg["model"],
             }
 
@@ -1353,5 +1433,6 @@ def run_ai_chat(
         "reply": "已达到单轮工具调用上限，请尝试把问题拆小后再试。",
         "tool_trace": tool_trace,
         "pending_actions": pending_actions,
+        "ui_commands": ui_commands,
         "model": cfg["model"],
     }
