@@ -2700,6 +2700,7 @@
   $("navSettingsBtn")?.addEventListener("click", () => openSettingsModal("general"));
   $("settingsTabGeneral")?.addEventListener("click", () => switchSettingsTab("general"));
   $("settingsTabTailnet")?.addEventListener("click", () => switchSettingsTab("tailnet"));
+  $("settingsTabAi")?.addEventListener("click", () => switchSettingsTab("ai"));
   $("settingsCloseBtn")?.addEventListener("click", closeSettingsModal);
   $("settingsBackdrop")?.addEventListener("click", closeSettingsModal);
 
