@@ -2475,21 +2475,15 @@
   $("onboardRefreshBtn")?.addEventListener("click", () => loadOnboardingStatus());
 
   function switchSettingsTab(tab) {
-    activeSettingsTab = tab === "tailnet" ? "tailnet" : tab === "ai" ? "ai" : "general";
-    const isGeneral = activeSettingsTab === "general";
+    activeSettingsTab = tab === "tailnet" ? "tailnet" : "general";
     const isTailnet = activeSettingsTab === "tailnet";
-    const isAi = activeSettingsTab === "ai";
-    $("settingsTabGeneral")?.classList.toggle("active", isGeneral);
+    $("settingsTabGeneral")?.classList.toggle("active", !isTailnet);
     $("settingsTabTailnet")?.classList.toggle("active", isTailnet);
-    $("settingsTabAi")?.classList.toggle("active", isAi);
-    $("settingsBody")?.classList.toggle("hidden", !isGeneral);
+    $("settingsBody")?.classList.toggle("hidden", isTailnet);
     $("tailnetManageBody")?.classList.toggle("hidden", !isTailnet);
-    $("aiSettingsBody")?.classList.toggle("hidden", !isAi);
     $("onboardRefreshBtn")?.classList.toggle("hidden", !isTailnet);
     if (isTailnet) {
       loadOnboardingStatus();
-    } else if (isAi) {
-      window.TailscaleAiBot?.loadAiSettingsTab?.();
     } else {
       loadSettingsModal();
     }
@@ -2755,7 +2749,6 @@
   $("navSettingsBtn")?.addEventListener("click", () => openSettingsModal("general"));
   $("settingsTabGeneral")?.addEventListener("click", () => switchSettingsTab("general"));
   $("settingsTabTailnet")?.addEventListener("click", () => switchSettingsTab("tailnet"));
-  $("settingsTabAi")?.addEventListener("click", () => switchSettingsTab("ai"));
   $("settingsCloseBtn")?.addEventListener("click", closeSettingsModal);
   $("settingsBackdrop")?.addEventListener("click", closeSettingsModal);
 
@@ -2884,80 +2877,26 @@
     showToast,
     openSettingsModal,
     closeSettingsModal,
-    getAiContext() {
+    getCliContext() {
       const devices = state.overviewData?.devices || [];
-      const activeDev = devices.find((d) => d.id === state.selectedDeviceId);
-      const ideOpen = !$("ideOverlay")?.classList.contains("hidden");
-      const activeFilePath = ideOpen ? ($("ideActiveFileLabel")?.textContent || "").trim() : "";
-      const activeFileSnippet = ideOpen ? ($("ideEditor")?.value || "").slice(0, 6000) : "";
-      return {
-        device_name: activeDev ? activeDev.name : $("mainPageTitle")?.textContent || "全部设备总览",
-        root_id: state.currentRoot || "",
-        current_path: state.currentPath || "",
-        active_file_path: activeFilePath && activeFilePath !== "-" ? activeFilePath : "",
-        active_file_snippet: activeFileSnippet,
-      };
-    },
-    refreshAfterAiAction(actionName) {
-      if (actionName === "control_node_service") {
-        fetchOverview(false).catch(() => {});
-        if (state.selectedDeviceId === "__devices_manage__") loadOnboardingStatus(true);
-      } else if (actionName === "clear_cache") {
-        if (!$("settingsModal")?.classList.contains("hidden") && activeSettingsTab === "general") {
-          loadSettingsModal();
+      let rootId = state.currentRoot || "";
+      let relPath = state.currentPath || "";
+      let deviceName = "";
+      if (!rootId) {
+        const activeDev = devices.find((d) => d.id === state.selectedDeviceId) || devices.find((d) => d.online);
+        const firstDisk = (activeDev?.disks || []).find((dk) => dk.status === "ok" && dk.root_id);
+        if (firstDisk) {
+          rootId = firstDisk.root_id;
+          deviceName = activeDev?.name || "";
         }
-      } else if (state.currentRoot) {
-        loadFiles();
-      }
-    },
-    async openFromAi(cmd) {
-      if (!cmd || !cmd.root_id) return;
-      const rootId = String(cmd.root_id);
-      const relPath = String(cmd.path || "").replace(/^\/+/, "");
-      const mode = String(cmd.mode || "auto");
-      const item = cmd.item || { name: relPath.split("/").pop() || rootId, path: relPath, is_dir: !relPath };
-      const isDir = Boolean(item.is_dir);
-
-      // Ensure file browser is visible (leave topology / device-manage view)
-      if (state.selectedDeviceId === "__topology__" || state.selectedDeviceId === "__devices_manage__") {
-        const ownerDev = (state.overviewData?.devices || []).find((d) =>
-          (d.disks || []).some((dk) => dk.root_id === rootId)
-        );
-        state.selectedDeviceId = ownerDev ? ownerDev.id : "__all__";
-        if (state.overviewData) renderOverview(state.overviewData);
-      }
-
-      if (mode === "ide") {
-        state.currentRoot = rootId;
-        await openEmbeddedIde(relPath, isDir);
-        return;
-      }
-
-      if (isDir || mode === "folder") {
-        const targetDir = isDir
-          ? relPath
-          : relPath.includes("/")
-          ? relPath.slice(0, relPath.lastIndexOf("/"))
-          : "";
-        selectRootAndLoad(rootId, targetDir);
-        $("fileBrowserPanel")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        return;
-      }
-
-      const parentDir = relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : "";
-      if (state.currentRoot !== rootId || state.currentPath !== parentDir) {
-        selectRootAndLoad(rootId, parentDir);
-      }
-      if (item.category === "video") {
-        openVideoItem(item);
-      } else if (isEditableText(item)) {
-        openTextItem(item);
-      } else if (isViewableDocOrMedia(item)) {
-        openDocItem(item);
       } else {
-        const dlUrl = `/api/download?root=${encodeURIComponent(rootId)}&path=${encodeURIComponent(relPath)}`;
-        startDownloadWithProgress(dlUrl, item.name || relPath.split("/").pop() || "download", item.size || 0);
+        const ownerDev = devices.find((d) => (d.disks || []).some((dk) => dk.root_id === rootId));
+        deviceName = ownerDev?.name || "";
       }
+      return { rootId, path: relPath, deviceName };
+    },
+    refreshFilesIfOpen() {
+      if (state.currentRoot) loadFiles();
     },
   };
 
