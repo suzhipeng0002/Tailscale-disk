@@ -903,6 +903,7 @@ class TailDriveHandler(BaseHTTPRequestHandler):
         if path in (
             "/style.css",
             "/app.js",
+            "/ai_bot.js",
             "/code_workspace.js",
             "/media_tools.js",
             "/topology.js",
