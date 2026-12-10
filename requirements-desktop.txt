@@ -1,0 +1,4 @@
+# Optional dependencies ONLY for building standalone desktop apps (Windows / macOS / Linux).
+# Core Tailscale Disk server (`server.py`) has zero third-party dependencies.
+pywebview>=5.0
+pyinstaller>=6.0
