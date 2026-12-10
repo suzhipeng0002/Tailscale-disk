@@ -2475,15 +2475,21 @@
   $("onboardRefreshBtn")?.addEventListener("click", () => loadOnboardingStatus());
 
   function switchSettingsTab(tab) {
-    activeSettingsTab = tab === "tailnet" ? "tailnet" : "general";
+    activeSettingsTab = tab === "tailnet" ? "tailnet" : tab === "ai" ? "ai" : "general";
+    const isGeneral = activeSettingsTab === "general";
     const isTailnet = activeSettingsTab === "tailnet";
-    $("settingsTabGeneral")?.classList.toggle("active", !isTailnet);
+    const isAi = activeSettingsTab === "ai";
+    $("settingsTabGeneral")?.classList.toggle("active", isGeneral);
     $("settingsTabTailnet")?.classList.toggle("active", isTailnet);
-    $("settingsBody")?.classList.toggle("hidden", isTailnet);
+    $("settingsTabAi")?.classList.toggle("active", isAi);
+    $("settingsBody")?.classList.toggle("hidden", !isGeneral);
     $("tailnetManageBody")?.classList.toggle("hidden", !isTailnet);
+    $("aiSettingsBody")?.classList.toggle("hidden", !isAi);
     $("onboardRefreshBtn")?.classList.toggle("hidden", !isTailnet);
     if (isTailnet) {
       loadOnboardingStatus();
+    } else if (isAi) {
+      window.TailscaleAiBot?.loadAiSettingsTab?.();
     } else {
       loadSettingsModal();
     }
@@ -2817,6 +2823,38 @@
   $("uploadInput").addEventListener("change", (e) => handleUploads(e.target.files));
   $("previewCloseBtn").addEventListener("click", closePreview);
   $("previewBackdrop").addEventListener("click", closePreview);
+
+  window.TailscaleDiskApp = {
+    showToast,
+    openSettingsModal,
+    closeSettingsModal,
+    getAiContext() {
+      const devices = state.overviewData?.devices || [];
+      const activeDev = devices.find((d) => d.id === state.selectedDeviceId);
+      const ideOpen = !$("ideOverlay")?.classList.contains("hidden");
+      const activeFilePath = ideOpen ? ($("ideActiveFileLabel")?.textContent || "").trim() : "";
+      const activeFileSnippet = ideOpen ? ($("ideEditor")?.value || "").slice(0, 6000) : "";
+      return {
+        device_name: activeDev ? activeDev.name : $("mainPageTitle")?.textContent || "全部设备总览",
+        root_id: state.currentRoot || "",
+        current_path: state.currentPath || "",
+        active_file_path: activeFilePath && activeFilePath !== "-" ? activeFilePath : "",
+        active_file_snippet: activeFileSnippet,
+      };
+    },
+    refreshAfterAiAction(actionName) {
+      if (actionName === "control_node_service") {
+        fetchOverview(false).catch(() => {});
+        if (state.selectedDeviceId === "__devices_manage__") loadOnboardingStatus(true);
+      } else if (actionName === "clear_cache") {
+        if (!$("settingsModal")?.classList.contains("hidden") && activeSettingsTab === "general") {
+          loadSettingsModal();
+        }
+      } else if (state.currentRoot) {
+        loadFiles();
+      }
+    },
+  };
 
   fetchOverview(false);
   startAutoRefresh();

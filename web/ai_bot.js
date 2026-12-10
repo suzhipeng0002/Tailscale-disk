@@ -1,0 +1,582 @@
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showToast(msg) {
+    if (window.TailscaleDiskApp?.showToast) {
+      window.TailscaleDiskApp.showToast(msg);
+      return;
+    }
+    const el = $("toast");
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(window.__aiToastTimer);
+    window.__aiToastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+  }
+
+  // Lightweight, XSS-safe markdown renderer for assistant replies.
+  function renderMarkdown(md) {
+    const src = String(md || "").replace(/\r\n/g, "\n");
+    const codeBlocks = [];
+    let text = src.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_, lang, code) => {
+      const idx = codeBlocks.length;
+      const langTag = lang ? `<span class="ai-code-lang">${escapeHtml(lang)}</span>` : "";
+      codeBlocks.push(
+        `<pre class="ai-code-block">${langTag}<code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`
+      );
+      return `\u0000CODEBLOCK_${idx}\u0000`;
+    });
+
+    text = escapeHtml(text);
+    text = text.replace(/`([^`\n]+)`/g, '<code class="ai-inline-code">$1</code>');
+    text = text.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    text = text.replace(/^### (.+)$/gm, '<div class="ai-h3">$1</div>');
+    text = text.replace(/^## (.+)$/gm, '<div class="ai-h2">$1</div>');
+    text = text.replace(/^[-*] (.+)$/gm, '<div class="ai-li">• $1</div>');
+    text = text.replace(/^\d+\. (.+)$/gm, '<div class="ai-li">$&</div>');
+    text = text.replace(/\n{2,}/g, '<div class="ai-para-gap"></div>');
+    text = text.replace(/\n/g, "<br>");
+
+    text = text.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_, idx) => codeBlocks[Number(idx)] || "");
+    return text;
+  }
+
+  const aiState = {
+    open: false,
+    busy: false,
+    attachContext: true,
+    config: null,
+    messages: [], // { role: 'user'|'assistant', content, tool_trace?, pending_actions?, model? }
+  };
+
+  function getUiContext() {
+    if (!aiState.attachContext) return null;
+    const bridge = window.TailscaleDiskApp;
+    if (bridge && typeof bridge.getAiContext === "function") {
+      return bridge.getAiContext();
+    }
+    return null;
+  }
+
+  function updateContextBadge() {
+    const bar = $("aiContextSummary");
+    if (!bar) return;
+    if (!aiState.attachContext) {
+      bar.textContent = "已关闭界面上下文";
+      return;
+    }
+    const ctx = getUiContext();
+    if (!ctx) {
+      bar.textContent = "全网设备视图";
+      return;
+    }
+    const parts = [];
+    if (ctx.device_name) parts.push(ctx.device_name);
+    if (ctx.active_file_path) {
+      parts.push(`文件：${ctx.active_file_path}`);
+    } else if (ctx.root_id) {
+      parts.push(`${ctx.root_id}${ctx.current_path ? `/${ctx.current_path}` : "/"}`);
+    }
+    bar.textContent = parts.length ? parts.join(" · ") : "全网设备视图";
+  }
+
+  function updateModelBadge() {
+    const el = $("aiDrawerModelBadge");
+    if (!el) return;
+    if (aiState.config?.configured) {
+      el.textContent = aiState.config.model || "已配置";
+      el.className = "badge badge-ok";
+    } else {
+      el.textContent = "未配置模型";
+      el.className = "badge badge-warn";
+    }
+  }
+
+  async function fetchAiConfig(silent = true) {
+    try {
+      const res = await fetch("/api/ai/config", { cache: "no-store" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      aiState.config = data;
+      updateModelBadge();
+      return data;
+    } catch (err) {
+      if (!silent) showToast(`读取 AI 配置失败：${err.message}`);
+      return null;
+    }
+  }
+
+  // --- Settings Tab ("AI 助手") ---
+  async function loadAiSettingsTab() {
+    const body = $("aiSettingsBody");
+    if (!body) return;
+    body.innerHTML = `<div class="empty">正在读取 AI 助手配置…</div>`;
+    const cfg = await fetchAiConfig(false);
+    if (!cfg) {
+      body.innerHTML = `<div class="empty">读取配置失败，请重试。</div>`;
+      return;
+    }
+    renderAiSettingsTab(cfg);
+  }
+
+  function renderAiSettingsTab(cfg) {
+    const body = $("aiSettingsBody");
+    if (!body) return;
+    const presets = cfg.presets || [];
+    const presetHtml = presets
+      .map(
+        (p) => `
+        <button class="pill" type="button" data-ai-preset="${escapeHtml(p.id)}"
+          data-ai-provider="${escapeHtml(p.provider)}"
+          data-ai-url="${escapeHtml(p.base_url)}"
+          data-ai-model="${escapeHtml(p.model)}">${escapeHtml(p.label)}</button>`
+      )
+      .join("");
+
+    body.innerHTML = `
+      <div class="settings-section">
+        <div class="settings-section-head">
+          <div class="settings-section-title">
+            <span>AI 模型服务配置</span>
+            ${cfg.configured ? `<span class="badge badge-ok">已就绪 · ${escapeHtml(cfg.model)}</span>` : `<span class="badge badge-warn">尚未配置</span>`}
+          </div>
+          <button class="btn btn-secondary btn-sm" id="aiSettingsOpenChatBtn" type="button">打开 AI 助手</button>
+        </div>
+        <p class="settings-desc">支持 OpenAI、DeepSeek、Google Gemini、本地 Ollama 及任意 OpenAI 兼容接口。API Key 仅保存在本机 <code>config.json</code> 中。</p>
+
+        <div class="ai-preset-row">
+          <span class="ai-preset-label">快速预设：</span>
+          <div class="filter-pills">${presetHtml}</div>
+        </div>
+
+        <div class="onboard-form-grid" style="margin-top:4px;">
+          <label class="onboard-field">
+            <span>接口协议</span>
+            <select id="aiCfgProvider" class="select">
+              <option value="openai" ${cfg.provider === "openai" ? "selected" : ""}>OpenAI 兼容协议</option>
+              <option value="gemini" ${cfg.provider === "gemini" ? "selected" : ""}>Google Gemini 原生协议</option>
+            </select>
+          </label>
+          <label class="onboard-field">
+            <span>模型名称</span>
+            <input id="aiCfgModel" class="input" type="text" placeholder="如 gpt-4o-mini / deepseek-chat / gemini-2.5-flash" value="${escapeHtml(cfg.model || "")}" autocomplete="off">
+          </label>
+        </div>
+
+        <label class="onboard-field">
+          <span>API Base URL</span>
+          <input id="aiCfgBaseUrl" class="input" type="text" placeholder="https://api.openai.com/v1" value="${escapeHtml(cfg.base_url || "")}" autocomplete="off">
+        </label>
+
+        <label class="onboard-field">
+          <span>API Key ${cfg.has_api_key ? `（已保存：${escapeHtml(cfg.api_key_masked)}，留空保持不变）` : "（本地 Ollama 可留空）"}</span>
+          <div class="settings-row">
+            <input id="aiCfgApiKey" class="input" style="flex:1;" type="password" placeholder="${cfg.has_api_key ? "留空保持现有密钥不变，输入新密钥将覆盖" : "sk-... 或 Gemini API Key"}" autocomplete="new-password">
+            ${cfg.has_api_key ? `<button class="btn btn-secondary btn-sm" id="aiCfgClearKeyBtn" type="button">清除密钥</button>` : ""}
+          </div>
+        </label>
+
+        <label class="onboard-update-chk" style="margin-top:4px;">
+          <input id="aiCfgAllowWrite" type="checkbox" ${cfg.allow_write_actions !== false ? "checked" : ""}>
+          <span>允许 AI 提议文件写入、整理、清缓存与节点启停操作（所有敏感操作均会弹出确认卡片，由你手动点击后才执行）</span>
+        </label>
+
+        <label class="onboard-field">
+          <span>自定义系统提示词（可选）</span>
+          <textarea id="aiCfgSysPrompt" class="input ai-sys-textarea" rows="2" placeholder="例如：优先用简洁表格展示结果，重点关注上海服务器的磁盘空间">${escapeHtml(cfg.system_prompt || "")}</textarea>
+        </label>
+
+        <div class="settings-row" style="justify-content:space-between;margin-top:4px;">
+          <span class="onboard-tip" id="aiCfgTestResult"></span>
+          <div style="display:flex;gap:8px;">
+            <button class="btn btn-secondary btn-sm" id="aiCfgTestBtn" type="button">测试连接</button>
+            <button class="btn btn-primary btn-sm" id="aiCfgSaveBtn" type="button">保存配置</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    body.querySelectorAll("[data-ai-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const provider = btn.getAttribute("data-ai-provider") || "openai";
+        const url = btn.getAttribute("data-ai-url") || "";
+        const model = btn.getAttribute("data-ai-model") || "";
+        if ($("aiCfgProvider")) $("aiCfgProvider").value = provider;
+        if ($("aiCfgBaseUrl")) $("aiCfgBaseUrl").value = url;
+        if ($("aiCfgModel")) $("aiCfgModel").value = model;
+        body.querySelectorAll("[data-ai-preset]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+      });
+    });
+
+    const collectPayload = (clearKey = false) => ({
+      provider: $("aiCfgProvider")?.value || "openai",
+      base_url: ($("aiCfgBaseUrl")?.value || "").trim(),
+      model: ($("aiCfgModel")?.value || "").trim(),
+      api_key: ($("aiCfgApiKey")?.value || "").trim(),
+      clear_api_key: clearKey,
+      allow_write_actions: Boolean($("aiCfgAllowWrite")?.checked),
+      system_prompt: ($("aiCfgSysPrompt")?.value || "").trim(),
+    });
+
+    $("aiCfgSaveBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const res = await fetch("/api/ai/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(collectPayload(false)),
+        });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+        aiState.config = out;
+        updateModelBadge();
+        showToast(out.message || "AI 助手配置已保存");
+        renderAiSettingsTab(out);
+      } catch (err) {
+        showToast(`保存失败：${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("aiCfgClearKeyBtn")?.addEventListener("click", async () => {
+      if (!window.confirm("确认清除已保存的 API Key？")) return;
+      try {
+        const res = await fetch("/api/ai/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(collectPayload(true)),
+        });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+        aiState.config = out;
+        updateModelBadge();
+        showToast("已清除 API Key");
+        renderAiSettingsTab(out);
+      } catch (err) {
+        showToast(`操作失败：${err.message}`);
+      }
+    });
+
+    $("aiCfgTestBtn")?.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      const resEl = $("aiCfgTestResult");
+      btn.disabled = true;
+      if (resEl) resEl.textContent = "正在测试模型连接…";
+      try {
+        const res = await fetch("/api/ai/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(collectPayload(false)),
+        });
+        const out = await res.json();
+        if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+        if (resEl) resEl.innerHTML = `<span style="color:#4ade80;">✓ ${escapeHtml(out.message)}</span>`;
+        showToast(out.message || "连接成功");
+      } catch (err) {
+        if (resEl) resEl.innerHTML = `<span style="color:#f87171;">✗ ${escapeHtml(err.message)}</span>`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    $("aiSettingsOpenChatBtn")?.addEventListener("click", () => {
+      window.TailscaleDiskApp?.closeSettingsModal?.();
+      openDrawer();
+    });
+  }
+
+  // --- Chat Drawer ---
+  function renderMessages() {
+    const list = $("aiChatList");
+    if (!list) return;
+
+    if (!aiState.messages.length) {
+      const unconfiguredBanner =
+        aiState.config && !aiState.config.configured
+          ? `<div class="ai-unconfigured-card">
+               <div>尚未配置 AI 模型，填写 OpenAI / DeepSeek / Gemini 或本地 Ollama 后即可开始对话。</div>
+               <button class="btn btn-primary btn-sm" id="aiEmptyGoConfigBtn" type="button">立即配置模型</button>
+             </div>`
+          : "";
+      list.innerHTML = `
+        <div class="ai-empty-state">
+          <div class="ai-empty-icon">✦</div>
+          <div class="ai-empty-title">Tailscale Disk AI 助手</div>
+          <div class="ai-empty-sub">跨设备搜索文件、阅读与总结代码文档、查看节点与磁盘状态，或在你的确认下帮你整理文件。</div>
+          ${unconfiguredBanner}
+          <div class="ai-quick-prompts">
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="查看当前所有节点的在线状态和磁盘剩余空间">查看所有节点状态与剩余空间</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="列出当前目录下的主要文件并简要说明结构">列出当前目录并分析结构</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="帮我检查一下本机转码和预览缓存占用了多少空间">检查本机缓存占用</button>
+            <button class="ai-prompt-chip" type="button" data-ai-prompt="总结一下我当前打开的文件的核心内容">总结当前打开的文件</button>
+          </div>
+        </div>
+      `;
+      $("aiEmptyGoConfigBtn")?.addEventListener("click", () => {
+        window.TailscaleDiskApp?.openSettingsModal?.("ai");
+      });
+      list.querySelectorAll("[data-ai-prompt]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          sendMessage(btn.getAttribute("data-ai-prompt") || "");
+        });
+      });
+      return;
+    }
+
+    const html = aiState.messages
+      .map((msg, msgIdx) => {
+        if (msg.role === "user") {
+          return `
+            <div class="ai-msg is-user">
+              <div class="ai-bubble">${escapeHtml(msg.content).replace(/\n/g, "<br>")}</div>
+            </div>`;
+        }
+        const traceHtml =
+          msg.tool_trace && msg.tool_trace.length
+            ? `<div class="ai-tool-trace">
+                 ${msg.tool_trace
+                   .map(
+                     (t) =>
+                       `<span class="ai-tool-pill ${t.ok ? "is-ok" : "is-err"}" title="${escapeHtml(JSON.stringify(t.arguments || {}))}">${t.ok ? "✓" : "!"} ${escapeHtml(t.name)}</span>`
+                   )
+                   .join("")}
+               </div>`
+            : "";
+
+        const actionsHtml =
+          msg.pending_actions && msg.pending_actions.length
+            ? `<div class="ai-actions-wrap">
+                 ${msg.pending_actions
+                   .map((act, actIdx) => {
+                     const status = act._status || "pending";
+                     const statusHtml =
+                       status === "done"
+                         ? `<span class="badge badge-ok">已执行 · ${escapeHtml(act._result || "完成")}</span>`
+                         : status === "cancelled"
+                         ? `<span class="badge badge-off">已取消</span>`
+                         : status === "running"
+                         ? `<span class="badge badge-info">执行中…</span>`
+                         : status === "error"
+                         ? `<span class="badge badge-warn">失败：${escapeHtml(act._result || "")}</span>`
+                         : `<div class="ai-action-btns">
+                              <button class="btn ${act.risk === "danger" ? "btn-danger" : "btn-primary"} btn-sm" type="button" data-ai-exec="${msgIdx}:${actIdx}">确认执行</button>
+                              <button class="btn btn-secondary btn-sm" type="button" data-ai-cancel="${msgIdx}:${actIdx}">取消</button>
+                            </div>`;
+                     return `
+                       <div class="ai-action-card ${act.risk === "danger" ? "is-danger" : ""}">
+                         <div class="ai-action-head">
+                           <span class="ai-action-title">${escapeHtml(act.title || act.name)}</span>
+                           ${act.risk === "danger" ? `<span class="badge badge-warn">高危确认</span>` : `<span class="badge badge-info">需确认</span>`}
+                         </div>
+                         <div class="ai-action-summary">${escapeHtml(act.summary || "")}</div>
+                         <div class="ai-action-foot">${statusHtml}</div>
+                       </div>`;
+                   })
+                   .join("")}
+               </div>`
+            : "";
+
+        return `
+          <div class="ai-msg is-assistant">
+            <div class="ai-bubble">
+              ${traceHtml}
+              <div class="ai-md">${renderMarkdown(msg.content)}</div>
+              ${actionsHtml}
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    const typingHtml = aiState.busy
+      ? `<div class="ai-msg is-assistant"><div class="ai-bubble ai-typing"><span></span><span></span><span></span></div></div>`
+      : "";
+
+    list.innerHTML = html + typingHtml;
+    list.scrollTop = list.scrollHeight;
+
+    list.querySelectorAll("[data-ai-exec]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [mIdx, aIdx] = (btn.getAttribute("data-ai-exec") || "").split(":").map(Number);
+        executePendingAction(mIdx, aIdx);
+      });
+    });
+    list.querySelectorAll("[data-ai-cancel]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [mIdx, aIdx] = (btn.getAttribute("data-ai-cancel") || "").split(":").map(Number);
+        const act = aiState.messages[mIdx]?.pending_actions?.[aIdx];
+        if (act) {
+          act._status = "cancelled";
+          renderMessages();
+        }
+      });
+    });
+  }
+
+  async function executePendingAction(msgIdx, actIdx) {
+    const act = aiState.messages[msgIdx]?.pending_actions?.[actIdx];
+    if (!act || act._status === "running" || act._status === "done") return;
+    act._status = "running";
+    renderMessages();
+    try {
+      const res = await fetch("/api/ai/execute-action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: act.name, arguments: act.arguments || {} }),
+      });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+      act._status = "done";
+      act._result = out.message || "执行成功";
+      showToast(act._result);
+      window.TailscaleDiskApp?.refreshAfterAiAction?.(act.name);
+    } catch (err) {
+      act._status = "error";
+      act._result = err.message;
+      showToast(`执行失败：${err.message}`);
+    }
+    renderMessages();
+  }
+
+  async function sendMessage(rawText) {
+    const text = String(rawText || "").trim();
+    if (!text || aiState.busy) return;
+    if (!aiState.config) await fetchAiConfig(true);
+    if (aiState.config && !aiState.config.configured) {
+      showToast("请先配置 AI 模型与 API Key");
+      window.TailscaleDiskApp?.openSettingsModal?.("ai");
+      return;
+    }
+
+    aiState.messages.push({ role: "user", content: text });
+    aiState.busy = true;
+    const input = $("aiChatInput");
+    if (input) {
+      input.value = "";
+      input.style.height = "auto";
+    }
+    if ($("aiSendBtn")) $("aiSendBtn").disabled = true;
+    renderMessages();
+
+    try {
+      const historyPayload = aiState.messages
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => ({ role: m.role, content: m.content }));
+      const res = await fetch("/api/ai/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: historyPayload,
+          context: getUiContext(),
+        }),
+      });
+      const out = await res.json();
+      if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+      aiState.messages.push({
+        role: "assistant",
+        content: out.reply || "",
+        tool_trace: out.tool_trace || [],
+        pending_actions: out.pending_actions || [],
+        model: out.model || "",
+      });
+    } catch (err) {
+      aiState.messages.push({
+        role: "assistant",
+        content: `请求失败：${err.message}`,
+      });
+    } finally {
+      aiState.busy = false;
+      if ($("aiSendBtn")) $("aiSendBtn").disabled = false;
+      renderMessages();
+      $("aiChatInput")?.focus();
+    }
+  }
+
+  function openDrawer() {
+    aiState.open = true;
+    $("aiDrawer")?.classList.remove("hidden");
+    $("aiBotToggleBtn")?.classList.add("active");
+    updateContextBadge();
+    fetchAiConfig(true).then(() => renderMessages());
+    setTimeout(() => $("aiChatInput")?.focus(), 80);
+  }
+
+  function closeDrawer() {
+    aiState.open = false;
+    $("aiDrawer")?.classList.add("hidden");
+    $("aiBotToggleBtn")?.classList.remove("active");
+  }
+
+  function toggleDrawer() {
+    if (aiState.open) closeDrawer();
+    else openDrawer();
+  }
+
+  function init() {
+    $("aiBotToggleBtn")?.addEventListener("click", toggleDrawer);
+    $("aiDrawerCloseBtn")?.addEventListener("click", closeDrawer);
+    $("aiDrawerConfigBtn")?.addEventListener("click", () => {
+      window.TailscaleDiskApp?.openSettingsModal?.("ai");
+    });
+    $("aiDrawerClearBtn")?.addEventListener("click", () => {
+      if (!aiState.messages.length) return;
+      aiState.messages = [];
+      renderMessages();
+    });
+    $("aiAttachCtxChk")?.addEventListener("change", (e) => {
+      aiState.attachContext = Boolean(e.currentTarget.checked);
+      updateContextBadge();
+    });
+
+    const input = $("aiChatInput");
+    input?.addEventListener("input", () => {
+      input.style.height = "auto";
+      input.style.height = `${Math.min(130, input.scrollHeight)}px`;
+    });
+    input?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage(input.value);
+      }
+    });
+    $("aiSendBtn")?.addEventListener("click", () => {
+      sendMessage($("aiChatInput")?.value || "");
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        toggleDrawer();
+      } else if (e.key === "Escape" && aiState.open) {
+        closeDrawer();
+      }
+    });
+
+    fetchAiConfig(true);
+  }
+
+  window.TailscaleAiBot = {
+    openDrawer,
+    closeDrawer,
+    toggleDrawer,
+    loadAiSettingsTab,
+    updateContextBadge,
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

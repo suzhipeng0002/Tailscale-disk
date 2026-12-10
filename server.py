@@ -41,6 +41,13 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
+from ai_bot import (
+    execute_confirmed_action,
+    get_ai_public_config,
+    run_ai_chat,
+    test_ai_connection,
+    update_ai_config,
+)
 from git_ops import git_action, git_diff, git_status
 from onboarding import (
     AGENT_FILES,
@@ -968,6 +975,9 @@ class TailDriveHandler(BaseHTTPRequestHandler):
         if path == "/api/download/config":
             return self._send_json(self._get_download_dir_info())
 
+        if path == "/api/ai/config":
+            return self._send_json(get_ai_public_config(self.config))
+
         if path == "/api/update/status":
             force = (qs.get("force") or ["0"])[0] == "1"
             base = getattr(self.server, "app_base_dir", BASE_DIR)
@@ -1106,6 +1116,14 @@ class TailDriveHandler(BaseHTTPRequestHandler):
             return self._handle_cache_config()
         if path == "/api/download/config":
             return self._handle_download_config()
+        if path == "/api/ai/config":
+            return self._handle_ai_config()
+        if path == "/api/ai/test":
+            return self._handle_ai_test()
+        if path == "/api/ai/chat":
+            return self._handle_ai_chat()
+        if path == "/api/ai/execute-action":
+            return self._handle_ai_execute_action()
         if path == "/api/tailnet/switch":
             return self._handle_tailnet_switch()
 
@@ -1517,6 +1535,66 @@ class TailDriveHandler(BaseHTTPRequestHandler):
             self._send_json(info)
         except OSError as exc:
             self._send_error_json(f"无法创建或访问该目录：{exc}", HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _local_server_port(self) -> int:
+        try:
+            return int(self.server.server_address[1])
+        except Exception:
+            return int(self.config.get("port", 8765))
+
+    def _handle_ai_config(self) -> None:
+        try:
+            data = self._read_json_body()
+            pub = update_ai_config(self.config, data)
+            from onboarding import save_config
+            save_config(self.config, self._config_path())
+            pub["message"] = "AI 助手配置已保存"
+            self._send_json(pub)
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_ai_test(self) -> None:
+        try:
+            data = self._read_json_body()
+            override = data if isinstance(data, dict) and (data.get("base_url") or data.get("model") or data.get("provider")) else None
+            res = test_ai_connection(self.config, override=override)
+            self._send_json(res)
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+        except RuntimeError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_GATEWAY)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_ai_chat(self) -> None:
+        try:
+            data = self._read_json_body()
+            history = data.get("messages") if isinstance(data.get("messages"), list) else []
+            ui_context = data.get("context") if isinstance(data.get("context"), dict) else None
+            res = run_ai_chat(self.config, history, ui_context, port=self._local_server_port())
+            self._send_json(res)
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+        except RuntimeError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_GATEWAY)
+        except Exception as exc:
+            self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    def _handle_ai_execute_action(self) -> None:
+        try:
+            data = self._read_json_body()
+            name = str(data.get("name") or "").strip()
+            arguments = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+            res = execute_confirmed_action(name, arguments, port=self._local_server_port())
+            self._send_json(res)
+        except ValueError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_REQUEST)
+        except RuntimeError as exc:
+            self._send_error_json(str(exc), HTTPStatus.BAD_GATEWAY)
         except Exception as exc:
             self._send_error_json(str(exc), HTTPStatus.INTERNAL_SERVER_ERROR)
 

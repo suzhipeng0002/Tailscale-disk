@@ -28,11 +28,13 @@ AGENT_FILES: tuple[str, ...] = (
     "builtin_symbols.py",
     "git_ops.py",
     "onboarding.py",
+    "ai_bot.py",
 )
 WEB_FILES: tuple[str, ...] = (
     "index.html",
     "style.css",
     "app.js",
+    "ai_bot.js",
     "code_workspace.js",
     "media_tools.js",
     "topology.js",

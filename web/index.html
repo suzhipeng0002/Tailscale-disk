@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/style.css?v=23">
+  <link rel="stylesheet" href="/style.css?v=24">
 </head>
 <body>
   <div class="sidebar-backdrop hidden" id="sidebarBackdrop"></div>
@@ -71,6 +71,9 @@
       <div class="sidebar-footer">
         <span class="refresh-meta" id="refreshMeta">准备加载…</span>
         <div class="sidebar-footer-actions">
+          <button class="btn btn-secondary btn-sm sidebar-icon-btn ai-trigger-btn" id="aiBotToggleBtn" type="button" title="AI 助手 (⌘J)" aria-label="AI 助手">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>
+          </button>
           <button class="btn btn-secondary btn-sm sidebar-icon-btn" id="manualRefreshBtn" type="button" title="立即刷新" aria-label="立即刷新">
             <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           </button>
@@ -550,12 +553,16 @@
       <div class="settings-tabs">
         <button class="settings-tab active" id="settingsTabGeneral" type="button" data-settings-tab="general">常规设置</button>
         <button class="settings-tab" id="settingsTabTailnet" type="button" data-settings-tab="tailnet">局域网管理</button>
+        <button class="settings-tab" id="settingsTabAi" type="button" data-settings-tab="ai">AI 助手</button>
       </div>
       <div class="onboard-body" id="settingsBody">
         <div class="empty">正在读取设置…</div>
       </div>
       <div class="onboard-body hidden" id="tailnetManageBody">
         <div class="empty">正在读取 Tailscale 局域网信息…</div>
+      </div>
+      <div class="onboard-body hidden" id="aiSettingsBody">
+        <div class="empty">正在读取 AI 助手配置…</div>
       </div>
     </div>
   </div>
@@ -575,12 +582,47 @@
     <div class="transfer-dock-list" id="transferDockList"></div>
   </div>
 
+  <aside class="ai-drawer hidden" id="aiDrawer" aria-label="AI 助手">
+    <div class="ai-drawer-head">
+      <div class="ai-drawer-title-group">
+        <span class="ai-drawer-logo">✦</span>
+        <div>
+          <div class="ai-drawer-title">
+            <span>AI 助手</span>
+            <span class="badge badge-warn" id="aiDrawerModelBadge">未配置模型</span>
+          </div>
+        </div>
+      </div>
+      <div class="ai-drawer-head-actions">
+        <button class="btn btn-secondary btn-sm" id="aiDrawerClearBtn" type="button" title="清空当前对话">清空</button>
+        <button class="btn btn-secondary btn-sm" id="aiDrawerConfigBtn" type="button" title="配置 AI 模型">配置</button>
+        <button class="btn btn-secondary btn-sm" id="aiDrawerCloseBtn" type="button" title="关闭 (Esc)">×</button>
+      </div>
+    </div>
+
+    <div class="ai-context-bar">
+      <label class="ai-ctx-toggle">
+        <input type="checkbox" id="aiAttachCtxChk" checked>
+        <span>附带上下文</span>
+      </label>
+      <span class="ai-ctx-summary" id="aiContextSummary">全网设备视图</span>
+    </div>
+
+    <div class="ai-chat-list" id="aiChatList"></div>
+
+    <div class="ai-composer">
+      <textarea id="aiChatInput" class="ai-chat-input" rows="1" placeholder="问我任何关于网盘、文件或节点的问题… (Enter 发送，Shift+Enter 换行)"></textarea>
+      <button class="btn btn-primary btn-sm ai-send-btn" id="aiSendBtn" type="button">发送</button>
+    </div>
+  </aside>
+
   <div class="toast hidden" id="toast"></div>
 
   <script src="/code_workspace.js?v=12"></script>
   <script src="/media_tools.js?v=9"></script>
   <script src="/topology.js?v=1"></script>
-  <script src="/app.js?v=42"></script>
+  <script src="/app.js?v=43"></script>
+  <script src="/ai_bot.js?v=1"></script>
   <script>
     if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "127.0.0.1" || location.hostname === "localhost")) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
