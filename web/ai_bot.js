@@ -134,14 +134,32 @@
     renderAiSettingsTab(cfg);
   }
 
+  const MODEL_CATALOG = {
+    openai: ["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o4-mini", "o3-mini"],
+    deepseek: ["deepseek-chat", "deepseek-reasoner"],
+    gemini: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+    ollama: ["qwen2.5:7b", "qwen2.5:14b", "qwen2.5-coder:7b", "deepseek-r1:8b", "llama3.1:8b"],
+    custom: ["gpt-4o-mini", "deepseek-chat", "gemini-2.5-flash", "qwen2.5:7b"],
+  };
+
+  function detectPresetId(cfg) {
+    const url = String(cfg.base_url || "").toLowerCase();
+    if (cfg.provider === "gemini" || url.includes("generativelanguage.googleapis.com")) return "gemini";
+    if (url.includes("deepseek.com")) return "deepseek";
+    if (url.includes("11434") || url.includes("ollama")) return "ollama";
+    if (url.includes("api.openai.com")) return "openai";
+    return "custom";
+  }
+
   function renderAiSettingsTab(cfg) {
     const body = $("aiSettingsBody");
     if (!body) return;
     const presets = cfg.presets || [];
+    const initialPresetId = detectPresetId(cfg);
     const presetHtml = presets
       .map(
         (p) => `
-        <button class="pill" type="button" data-ai-preset="${escapeHtml(p.id)}"
+        <button class="pill ${p.id === initialPresetId ? "active" : ""}" type="button" data-ai-preset="${escapeHtml(p.id)}"
           data-ai-provider="${escapeHtml(p.provider)}"
           data-ai-url="${escapeHtml(p.base_url)}"
           data-ai-model="${escapeHtml(p.model)}">${escapeHtml(p.label)}</button>`
@@ -174,7 +192,8 @@
           </label>
           <label class="onboard-field">
             <span>模型名称</span>
-            <input id="aiCfgModel" class="input" type="text" placeholder="如 gpt-4o-mini / deepseek-chat / gemini-2.5-flash" value="${escapeHtml(cfg.model || "")}" autocomplete="off">
+            <select id="aiCfgModelSelect" class="select"></select>
+            <input id="aiCfgModelCustom" class="input hidden" style="margin-top:6px;" type="text" placeholder="输入自定义模型名称，如 claude-3-5-sonnet" value="${escapeHtml(cfg.model || "")}" autocomplete="off">
           </label>
         </div>
 
@@ -211,14 +230,54 @@
       </div>
     `;
 
+    const modelSel = $("aiCfgModelSelect");
+    const modelCustom = $("aiCfgModelCustom");
+
+    function populateModelOptions(presetId, preferredModel = "") {
+      if (!modelSel || !modelCustom) return;
+      const list = MODEL_CATALOG[presetId] || MODEL_CATALOG.custom;
+      const target = String(preferredModel || "").trim();
+      const opts = list
+        .map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`)
+        .join("");
+      modelSel.innerHTML = `${opts}<option value="__custom__">自定义模型名称…</option>`;
+      if (target && list.includes(target)) {
+        modelSel.value = target;
+        modelCustom.classList.add("hidden");
+        modelCustom.value = target;
+      } else if (target) {
+        modelSel.value = "__custom__";
+        modelCustom.classList.remove("hidden");
+        modelCustom.value = target;
+      } else {
+        modelSel.value = list[0] || "__custom__";
+        modelCustom.classList.toggle("hidden", modelSel.value !== "__custom__");
+        modelCustom.value = list[0] || "";
+      }
+    }
+
+    populateModelOptions(initialPresetId, cfg.model || "");
+
+    modelSel?.addEventListener("change", () => {
+      if (!modelCustom) return;
+      if (modelSel.value === "__custom__") {
+        modelCustom.classList.remove("hidden");
+        modelCustom.focus();
+      } else {
+        modelCustom.classList.add("hidden");
+        modelCustom.value = modelSel.value;
+      }
+    });
+
     body.querySelectorAll("[data-ai-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        const presetId = btn.getAttribute("data-ai-preset") || "custom";
         const provider = btn.getAttribute("data-ai-provider") || "openai";
         const url = btn.getAttribute("data-ai-url") || "";
         const model = btn.getAttribute("data-ai-model") || "";
         if ($("aiCfgProvider")) $("aiCfgProvider").value = provider;
         if ($("aiCfgBaseUrl")) $("aiCfgBaseUrl").value = url;
-        if ($("aiCfgModel")) $("aiCfgModel").value = model;
+        populateModelOptions(presetId, model);
         body.querySelectorAll("[data-ai-preset]").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
       });
@@ -230,15 +289,21 @@
       if (targetPreset) targetPreset.click();
     }
 
-    const collectPayload = (clearKey = false) => ({
-      provider: $("aiCfgProvider")?.value || "openai",
-      base_url: ($("aiCfgBaseUrl")?.value || "").trim(),
-      model: ($("aiCfgModel")?.value || "").trim(),
-      api_key: ($("aiCfgApiKey")?.value || "").trim(),
-      clear_api_key: clearKey,
-      allow_write_actions: Boolean($("aiCfgAllowWrite")?.checked),
-      system_prompt: ($("aiCfgSysPrompt")?.value || "").trim(),
-    });
+    const collectPayload = (clearKey = false) => {
+      const selectedModel =
+        modelSel && modelSel.value !== "__custom__"
+          ? modelSel.value
+          : (modelCustom?.value || "").trim();
+      return {
+        provider: $("aiCfgProvider")?.value || "openai",
+        base_url: ($("aiCfgBaseUrl")?.value || "").trim(),
+        model: selectedModel.trim(),
+        api_key: ($("aiCfgApiKey")?.value || "").trim(),
+        clear_api_key: clearKey,
+        allow_write_actions: Boolean($("aiCfgAllowWrite")?.checked),
+        system_prompt: ($("aiCfgSysPrompt")?.value || "").trim(),
+      };
+    };
 
     $("aiCfgSaveBtn")?.addEventListener("click", async (e) => {
       const btn = e.currentTarget;

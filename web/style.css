@@ -4975,6 +4975,15 @@ body.no-scroll {
   color: #e2e8f0;
 }
 
+.onboard-head.is-draggable {
+  cursor: grab;
+  user-select: none;
+}
+
+.onboard-head.is-dragging {
+  cursor: grabbing;
+}
+
 /* --- Built-in AI Assistant --- */
 .ai-trigger-btn {
   color: #93c5fd;

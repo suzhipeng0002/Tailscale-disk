@@ -2495,7 +2495,62 @@
     }
   }
 
+  let settingsDragX = 0;
+  let settingsDragY = 0;
+
+  function resetSettingsModalPos() {
+    settingsDragX = 0;
+    settingsDragY = 0;
+    const card = $("settingsModal")?.querySelector(".onboard-card");
+    if (card) card.style.transform = "";
+  }
+
+  function initSettingsModalDrag() {
+    const modal = $("settingsModal");
+    const card = modal?.querySelector(".onboard-card");
+    const head = card?.querySelector(".onboard-head");
+    if (!card || !head || head.dataset.dragBound) return;
+    head.dataset.dragBound = "1";
+    head.classList.add("is-draggable");
+
+    head.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || e.target.closest("button, a, input, select")) return;
+      e.preventDefault();
+      const startMouseX = e.clientX;
+      const startMouseY = e.clientY;
+      const baseX = settingsDragX;
+      const baseY = settingsDragY;
+      const rect = card.getBoundingClientRect();
+      head.classList.add("is-dragging");
+
+      const onMove = (ev) => {
+        const dx = ev.clientX - startMouseX;
+        const dy = ev.clientY - startMouseY;
+        const maxLeft = -(rect.left - 24);
+        const maxRight = window.innerWidth - rect.right - 24;
+        const maxTop = -(rect.top - 12);
+        const maxBottom = window.innerHeight - rect.top - 64;
+        const clampedDx = Math.max(maxLeft, Math.min(maxRight, dx));
+        const clampedDy = Math.max(maxTop, Math.min(maxBottom, dy));
+        settingsDragX = baseX + clampedDx;
+        settingsDragY = baseY + clampedDy;
+        card.style.transform = `translate3d(${settingsDragX}px, ${settingsDragY}px, 0)`;
+      };
+
+      const onUp = () => {
+        head.classList.remove("is-dragging");
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+  }
+
   function openSettingsModal(tab = "general") {
+    resetSettingsModalPos();
+    initSettingsModalDrag();
     $("settingsModal")?.classList.remove("hidden");
     closeMobileSidebar();
     switchSettingsTab(tab);
